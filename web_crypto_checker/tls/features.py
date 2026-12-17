@@ -9,7 +9,7 @@ tells whether the server echoes it.
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from ..models import TlsCompressionStatus
 from .constants import (
@@ -20,7 +20,11 @@ from .constants import (
     EXT_SESSION_TICKET,
     LEGACY_CIPHER_SUITES,
     PROTOCOL_VERSIONS,
+    SIGNATURE_SCHEMES,
     TLS_FALLBACK_SCSV,
+    ProtocolVersionSpec,
+    cipher_suite_name,
+    offered_groups,
 )
 from .messages import build_client_hello
 from .probe import DEFAULT_TIMEOUT, Connect, send_client_hello
@@ -29,17 +33,37 @@ from .tls13 import retrieve_tls13_certificate
 _TLS12 = PROTOCOL_VERSIONS[1]
 _BY_ID = {version.id: version for version in PROTOCOL_VERSIONS}
 _TLS10_CODE = 0x0301  # do not offer SSL 3.0 as a fallback floor
-_GROUPS = [0x0017, 0x0018, 0x0019, 0x001D]
-_SIGNATURE_SCHEMES = [0x0401, 0x0403, 0x0501, 0x0503, 0x0601, 0x0804]
+#: Its own order first, then every other group (R7-W-01): a server whose only group is X448,
+#: ffdhe or Brainpool refused these hellos and the feature went unmeasured in silence.
+_GROUPS = offered_groups([0x0017, 0x0018, 0x0019, 0x001D])
+#: Every signature scheme, as the enumeration offers: a server whose only key is RSA-PSS,
+#: Ed25519 or one signed with SHA-1 refused a six-scheme hello, and its features went
+#: unmeasured where the enumeration's hellos were accepted (R7-W-01).
+_SIGNATURE_SCHEMES = list(SIGNATURE_SCHEMES)
 _TLS12_VERSION = 0x0303
 # DEFLATE (0x01) offered ahead of null (0x00): a server that echoes the non-null
 # byte agreed to compress, which is CRIME. A null-only client can never see it.
 _DEFLATE_THEN_NULL = b"\x01\x00"
 
 
+def _client_hello(version: ProtocolVersionSpec, cipher_suites: List[int], **kwargs: Any) -> bytes:
+    """A ClientHello with the base the enumeration's accepted hello carries: every group,
+    every signature scheme and extended_master_secret (Botan 3 and FIPS servers refuse a 1.2
+    hello without it). Each probe adds the one thing it measures (R7-W-01)."""
+    kwargs.setdefault("offer_extended_master_secret", True)
+    return build_client_hello(version, cipher_suites, **kwargs)
+
+
+def _legacy(version: int) -> bool:
+    """Whether a negotiated version is TLS 1.2 or older, where these features exist. A
+    TLS 1.0-only server answers the 1.2 hello with a 1.0 ServerHello, and its lack of
+    RFC 5746 is exactly the realistic case (CVE-2009-3555)."""
+    return version <= _TLS12_VERSION
+
+
 def detect_secure_renegotiation(
     host: str, port: int, sni: str = "", timeout: float = DEFAULT_TIMEOUT,
-    connect: Optional[Connect] = None,
+    connect: Optional[Connect] = None, cipher_ids: Optional[List[int]] = None,
 ) -> Optional[bool]:
     """Whether a TLS 1.2 server supports secure renegotiation (RFC 5746).
 
@@ -47,23 +71,23 @@ def detect_secure_renegotiation(
     renegotiation is a 1.2-and-below concern that does not apply otherwise.
     ``connect`` opens the connection (direct, or a STARTTLS upgrade).
     """
-    hello = build_client_hello(
+    hello = _client_hello(
         _TLS12,
-        list(LEGACY_CIPHER_SUITES),
+        cipher_ids or list(LEGACY_CIPHER_SUITES),
         server_name=sni,
         groups=_GROUPS,
         signature_schemes=_SIGNATURE_SCHEMES,
     )
     result = send_client_hello(host, port, hello, timeout, connect=connect)
     server_hello = result.server_hello
-    if server_hello is None or server_hello.negotiated_version != _TLS12_VERSION:
+    if server_hello is None or not _legacy(server_hello.negotiated_version):
         return None
     return EXT_RENEGOTIATION_INFO in server_hello.extensions
 
 
 def detect_extended_master_secret(
     host: str, port: int, sni: str = "", timeout: float = DEFAULT_TIMEOUT,
-    connect: Optional[Connect] = None,
+    connect: Optional[Connect] = None, cipher_ids: Optional[List[int]] = None,
 ) -> Optional[bool]:
     """Whether a TLS 1.2 server supports the extended master secret (RFC 7627).
 
@@ -73,9 +97,9 @@ def detect_extended_master_secret(
     not answer with a 1.2 ServerHello, as 1.3 has the guarantee built in.
     ``connect`` opens the connection (direct, or a STARTTLS upgrade).
     """
-    hello = build_client_hello(
+    hello = _client_hello(
         _TLS12,
-        list(LEGACY_CIPHER_SUITES),
+        cipher_ids or list(LEGACY_CIPHER_SUITES),
         server_name=sni,
         groups=_GROUPS,
         signature_schemes=_SIGNATURE_SCHEMES,
@@ -83,14 +107,14 @@ def detect_extended_master_secret(
     )
     result = send_client_hello(host, port, hello, timeout, connect=connect)
     server_hello = result.server_hello
-    if server_hello is None or server_hello.negotiated_version != _TLS12_VERSION:
+    if server_hello is None or not _legacy(server_hello.negotiated_version):
         return None
     return EXT_EXTENDED_MASTER_SECRET in server_hello.extensions
 
 
 def detect_encrypt_then_mac(
     host: str, port: int, sni: str = "", timeout: float = DEFAULT_TIMEOUT,
-    connect: Optional[Connect] = None,
+    connect: Optional[Connect] = None, cipher_ids: Optional[List[int]] = None,
 ) -> Optional[bool]:
     """Whether a TLS 1.2 server hardens its CBC cipher suites with Encrypt-then-MAC (RFC
     7366) instead of the MAC-then-encrypt that Lucky13 and other padding-oracle attacks
@@ -98,15 +122,18 @@ def detect_encrypt_then_mac(
     CBC suite was chosen. ``True`` it also echoed EtM (hardened), ``False`` it did not (the
     weak construction), ``None`` no CBC suite was negotiated (AEAD-only or not 1.2, so EtM
     does not apply -- nothing to report). ``connect`` opens the connection (STARTTLS too)."""
-    cbc = [code for code, name in LEGACY_CIPHER_SUITES.items() if "CBC" in name]
-    hello = build_client_hello(
+    offered = cipher_ids if cipher_ids else list(LEGACY_CIPHER_SUITES)
+    cbc = [code for code in offered if "CBC" in cipher_suite_name(code)]
+    if not cbc:
+        return None
+    hello = _client_hello(
         _TLS12, cbc, server_name=sni, groups=_GROUPS,
         signature_schemes=_SIGNATURE_SCHEMES,
         extra_extensions=[(EXT_ENCRYPT_THEN_MAC, b"")],
     )
     result = send_client_hello(host, port, hello, timeout, connect=connect)
     server_hello = result.server_hello
-    if server_hello is None or server_hello.negotiated_version != _TLS12_VERSION:
+    if server_hello is None or not _legacy(server_hello.negotiated_version):
         return None
     return EXT_ENCRYPT_THEN_MAC in server_hello.extensions
 
@@ -131,7 +158,7 @@ def detect_ocsp_stapling(
 
 def detect_session_resumption(
     host: str, port: int, sni: str = "", timeout: float = DEFAULT_TIMEOUT,
-    connect: Optional[Connect] = None,
+    connect: Optional[Connect] = None, cipher_ids: Optional[List[int]] = None,
 ) -> Tuple[Optional[bool], Optional[bool]]:
     """``(session-id resumption, session-ticket resumption)`` from a 1.2 ServerHello.
 
@@ -140,9 +167,9 @@ def detect_session_resumption(
     ``None`` when the server does not answer with a 1.2 ServerHello.
     ``connect`` opens the connection (direct, or a STARTTLS upgrade).
     """
-    hello = build_client_hello(
+    hello = _client_hello(
         _TLS12,
-        list(LEGACY_CIPHER_SUITES),
+        cipher_ids or list(LEGACY_CIPHER_SUITES),
         server_name=sni,
         groups=_GROUPS,
         signature_schemes=_SIGNATURE_SCHEMES,
@@ -181,7 +208,7 @@ def detect_fallback_scsv(
     if not below:
         return None
     fallback = max(below, key=lambda version: version.code)
-    hello = build_client_hello(
+    hello = _client_hello(
         fallback,
         [*LEGACY_CIPHER_SUITES, TLS_FALLBACK_SCSV],
         server_name=sni,
@@ -208,6 +235,7 @@ def detect_downgrade_protection(
     sni: str = "",
     timeout: float = DEFAULT_TIMEOUT,
     connect: Optional[Connect] = None,
+    cipher_ids: Optional[List[int]] = None,
 ) -> Optional[bool]:
     """Whether a TLS 1.3-capable server sets the RFC 8446 4.1.3 downgrade sentinel when it
     negotiates TLS 1.2. ``None`` when the check does not apply (the server is not both 1.3-
@@ -216,9 +244,9 @@ def detect_downgrade_protection(
     (direct, or a STARTTLS upgrade)."""
     if not {"tls1_2", "tls1_3"} <= set(supported_ids):
         return None
-    hello = build_client_hello(
+    hello = _client_hello(
         _TLS12,
-        list(LEGACY_CIPHER_SUITES),
+        cipher_ids or list(LEGACY_CIPHER_SUITES),
         server_name=sni,
         groups=_GROUPS,
         signature_schemes=_SIGNATURE_SCHEMES,
@@ -229,9 +257,9 @@ def detect_downgrade_protection(
     return server_hello.random[24:32] == _DOWNGRADE_SENTINEL_TLS12
 
 
-#: ECDHE curves plus ffdhe2048/3072, so the cipher-preference probe can complete
-#: whether the server does ECDHE or DHE key exchange.
-_PREFERENCE_GROUPS = [*_GROUPS, 0x0100, 0x0101]
+#: The ECDHE curves and the ffdhe groups, so the cipher-preference probe can complete
+#: whether the server does ECDHE or DHE key exchange (all of them are in _GROUPS now).
+_PREFERENCE_GROUPS = list(_GROUPS)
 
 
 def _negotiated_cipher(
@@ -240,7 +268,7 @@ def _negotiated_cipher(
 ) -> Optional[int]:
     """The cipher a TLS 1.2 server picks from ``cipher_ids``, or ``None`` if it does not
     answer with a 1.2 ServerHello."""
-    hello = build_client_hello(
+    hello = _client_hello(
         _TLS12, cipher_ids, server_name=sni, groups=_PREFERENCE_GROUPS,
         signature_schemes=_SIGNATURE_SCHEMES,
     )
@@ -295,7 +323,7 @@ def _greased_handshake(
         ciphers = [_GREASE, *ciphers]
         groups = [_GREASE, *groups]
         extra = [(_GREASE, b"")]  # a GREASE extension the server must ignore
-    hello = build_client_hello(
+    hello = _client_hello(
         _TLS12, ciphers, server_name=sni, groups=groups,
         signature_schemes=_SIGNATURE_SCHEMES, extra_extensions=extra,
     )
@@ -320,7 +348,7 @@ def detect_grease_tolerance(
 
 def detect_tls_compression(
     host: str, port: int, sni: str = "", timeout: float = DEFAULT_TIMEOUT,
-    connect: Optional[Connect] = None,
+    connect: Optional[Connect] = None, cipher_ids: Optional[List[int]] = None,
 ) -> TlsCompressionStatus:
     """Whether the server agrees to TLS-level compression (the CRIME channel).
 
@@ -330,9 +358,9 @@ def detect_tls_compression(
     hello, and 1.3 has no compression to worry about anyway). ``connect`` opens the
     connection (direct, or a STARTTLS upgrade).
     """
-    hello = build_client_hello(
+    hello = _client_hello(
         _TLS12,
-        list(LEGACY_CIPHER_SUITES),
+        cipher_ids or list(LEGACY_CIPHER_SUITES),
         server_name=sni,
         groups=_GROUPS,
         signature_schemes=_SIGNATURE_SCHEMES,

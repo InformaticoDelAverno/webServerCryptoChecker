@@ -6,7 +6,7 @@
 
 | Fichero | Selector | Edición | ¿En vigor? |
 |---|---|---|---|
-| `2022-05.json` | `ens@2022-05` | CCN-STIC-807, Mayo 2022; Real Decreto 311/2022 | sí |
+| `2022-05.json` | `ens@2022-05` | CCN-STIC-807 (2022-05); Real Decreto 311/2022 | sí |
 
 Añadir una edición es añadir un fichero aquí; con más de una, exactamente
 una debe llevar `"current": true`.

@@ -6,7 +6,7 @@
 
 | Fichero | Selector | Edición | ¿En vigor? |
 |---|---|---|---|
-| `rev-2-2019.json` | `nist-sp-800-131a@rev-2-2019` | Rev. 2, March 2019 | sí |
+| `rev-2-2019.json` | `nist-sp-800-131a@rev-2-2019` | Rev. 2 (2019-03) | sí |
 
 Añadir una edición es añadir un fichero aquí; con más de una, exactamente
 una debe llevar `"current": true`.

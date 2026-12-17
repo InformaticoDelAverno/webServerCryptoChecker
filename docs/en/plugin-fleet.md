@@ -33,6 +33,7 @@ A `FleetView`, which is a collection of servers:
 | `len(fleet)` | How many there were. |
 | `fleet.with_certificates()` | Only the ones that presented a leaf certificate. |
 | `fleet.policy` | The policy, in case you need to ask it for thresholds. |
+| `fleet.t(key, **args)` | The report's translator, as on `ServerView`. |
 
 Each item is a `ScannedServer`:
 

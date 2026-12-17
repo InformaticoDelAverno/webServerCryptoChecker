@@ -16,14 +16,19 @@ the clear is reported as *not measured*, never as *no problem found*.
 
 from __future__ import annotations
 
+import re
+import secrets
 import socket
-from typing import Dict, List, Optional, Tuple
+import zlib
+from typing import Any, Dict, List, Optional, Tuple
 
+from . import netio
 from .i18n import DEFAULT_LANGUAGE, Translator
 from .messages import MESSAGES
 from .mixed_content import scan_mixed_content
 from .models import CookieInfo, Finding, HttpSecurity, Severity, Target
 from .subresource_integrity import scan_subresource_integrity
+from .targets import wire_host, wire_path
 from .tls.probe import DEFAULT_TIMEOUT
 from .tls.tls12 import exchange_over_tls12
 from .tls.tls13 import exchange_over_tls13
@@ -76,28 +81,53 @@ _MISSING_HEADER_FINDINGS: List[Tuple[str, str, Severity, str]] = [
 CORS_PROBE_ORIGIN = "https://web-crypto-checker.invalid"
 
 
-def build_request(host: str, path: str) -> bytes:
+#: What the request accepts: compression as a browser asks for it, so a server that
+#: compresses its pages over TLS (the precondition of BREACH) is seen doing it. gzip and
+#: deflate only: they are the ones the standard library can undo to read the body, and a
+#: server that speaks br speaks gzip too.
+ACCEPT_ENCODING = "gzip, deflate"
+_COMPRESSING = ("gzip", "x-gzip", "deflate", "br", "compress", "zstd")
+
+#: The query parameter of the reflection check (BREACH needs the page to echo the request).
+REFLECTION_PARAMETER = "wcc-reflection-check"
+
+
+def build_request(host: str, path: str, port: Optional[int] = None, default: int = 443) -> bytes:
     """A minimal, closing HTTP/1.1 GET for ``path`` on ``host``.
 
     Carries a probe ``Origin`` (as a cross-origin browser request would) so the server's CORS
-    policy is visible in the response -- see ``CORS_PROBE_ORIGIN``."""
+    policy is visible in the response -- see ``CORS_PROBE_ORIGIN`` -- and accepts gzip and
+    deflate as a browser does (``ACCEPT_ENCODING``).
+
+    Nothing in the request is copied as written (R4-B-02): the path is percent-encoded
+    (an already encoded one stays as it is), and the host goes in its IDNA form with
+    anything that is not a visible ASCII character left out."""
     lines = [
-        f"GET {path or '/'} HTTP/1.1",
-        f"Host: {host}",
+        f"GET {wire_path(path)} HTTP/1.1",
+        f"Host: {wire_host(host, port, default)}",
         "User-Agent: web-crypto-checker",
         "Accept: */*",
+        f"Accept-Encoding: {ACCEPT_ENCODING}",
         f"Origin: {CORS_PROBE_ORIGIN}",
         "Connection: close",
         "",
         "",
     ]
-    return "\r\n".join(lines).encode("latin1")
+    return "\r\n".join(lines).encode("ascii")
 
 
 def _parse_hsts(value: str) -> Tuple[Optional[int], bool, bool]:
+    """``(max_age, preload, includeSubDomains)`` of an STS header, or ``(None, False,
+    False)`` for one a browser ignores: RFC 6797 6.1 -- "All directives MUST appear only
+    once", and a UA "MUST ignore any STS header field containing directives ... that do
+    not conform" -- so ``max-age=0; max-age=31536000`` is no HSTS at all, not a year."""
     max_age: Optional[int] = None
     preload = False
     include_subdomains = False
+    names = [token.split("=", 1)[0].strip().lower() for token in value.split(";")]
+    named = [name for name in names if name]
+    if len(named) != len(set(named)):
+        return None, False, False
     for token in value.split(";"):
         token = token.strip()
         lowered = token.lower()
@@ -107,7 +137,7 @@ def _parse_hsts(value: str) -> Tuple[Optional[int], bool, bool]:
             include_subdomains = True
         elif lowered.startswith("max-age="):
             digits = token.split("=", 1)[1].strip().strip('"')
-            if digits.isdigit():
+            if digits.isascii() and digits.isdigit():
                 max_age = int(digits)
     return max_age, preload, include_subdomains
 
@@ -153,6 +183,29 @@ def _parse_cookie(value: str) -> CookieInfo:
     )
 
 
+def advertised_http3_ports(value: Optional[str]) -> List[int]:
+    """The UDP ports an Alt-Svc header names for HTTP/3 on the same host, in order.
+
+    RFC 7838 3: ``h3=":8443"`` moves HTTP/3 to another port of the same host, and
+    ``h3="other.example:443"`` to another host -- which is not this endpoint, so it is
+    not dialled here. A port that does not parse is ignored.
+    """
+    ports: List[int] = []
+    for entry in (value or "").split(","):
+        token, _, authority = entry.strip().partition("=")
+        token = token.strip()
+        if not (token == "h3" or token.startswith("h3-")):
+            continue
+        authority = authority.split(";", 1)[0].strip().strip('"')
+        host, separator, port_text = authority.rpartition(":")
+        if not separator or host or not port_text.isascii() or not port_text.isdigit():
+            continue
+        port = int(port_text)
+        if 0 < port < 65536 and port not in ports:
+            ports.append(port)
+    return ports
+
+
 def _advertises_http3(value: str) -> bool:
     """Whether an Alt-Svc header advertises an HTTP/3 (``h3``) endpoint.
 
@@ -186,7 +239,7 @@ def parse_http_response(raw: bytes) -> HttpSecurity:
 
     status_code: Optional[int] = None
     status_line = lines[0].split(" ", 2) if lines[0] else []
-    if len(status_line) >= 2 and status_line[1].isdigit():
+    if len(status_line) >= 2 and status_line[1].isascii() and status_line[1].isdigit():
         status_code = int(status_line[1])
 
     recorded: Dict[str, str] = {}
@@ -197,6 +250,7 @@ def parse_http_response(raw: bytes) -> HttpSecurity:
     alt_svc: Optional[str] = None
     cors_origin: Optional[str] = None
     cors_credentials = False
+    content_encoding = ""
     for line in lines[1:]:
         if ":" not in line:
             continue
@@ -215,9 +269,16 @@ def parse_http_response(raw: bytes) -> HttpSecurity:
             cors_origin = value
         elif name == "access-control-allow-credentials":
             cors_credentials = value.lower() == "true"
+        elif name == "content-encoding":
+            codings = [coding.strip().lower() for coding in value.split(",")]
+            compressing = [coding for coding in codings if coding in _COMPRESSING]
+            content_encoding = ", ".join(compressing)
         elif name == "strict-transport-security":
-            hsts = value
-            recorded[name] = value
+            # RFC 6797 8.1: a browser processes only the FIRST STS header of a response, so a
+            # second one cannot lengthen or harden what the first one says.
+            if hsts is None:
+                hsts = value
+                recorded[name] = value
         elif name in _RECORDED:
             recorded[name] = value
 
@@ -241,6 +302,7 @@ def parse_http_response(raw: bytes) -> HttpSecurity:
         http3_advertised=_advertises_http3(alt_svc) if alt_svc is not None else False,
         cors_allow_origin=cors_origin,
         cors_allow_credentials=cors_credentials,
+        content_encoding=content_encoding,
     )
 
 
@@ -251,9 +313,92 @@ def _content_length(head: bytes) -> Optional[int]:
         name, separator, value = line.partition(b":")
         if separator and name.strip().lower() == b"content-length":
             digits = value.strip()
-            if digits.isdigit():
+            if digits.isascii() and digits.isdigit():
                 return int(digits)
     return None
+
+
+class ChunkError(ValueError):
+    """A chunked body that does not follow RFC 9112 7.1: what it holds was not read."""
+
+
+#: RFC 9112 7.1: ``chunk-size = 1*HEXDIG`` -- no sign, no ``0x``, no ``_``, nothing
+#: ``int()`` would also take. Sixteen digits is more than any real chunk needs.
+_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]{1,16}")
+#: The most chunks, the longest chunk extension and the most bytes this reads of a body:
+#: a body is read for what a page or a CRL holds, never without bound.
+MAX_CHUNKS = 100_000
+_MAX_CHUNK_EXTENSION = 1024
+MAX_DECHUNKED = 64 * 1024 * 1024
+
+
+def _dechunk(body: bytes) -> bytes:
+    """A chunked body (RFC 9112 7.1) put back together; what a cut-short read left of it
+    is kept as far as it goes. A size that is not hex digits alone, a chunk or a body
+    past the bounds, too many chunks or a chunk not followed by its CRLF is
+    :class:`ChunkError` -- never a loop: every chunk moves the reading forward (R5-B-01)."""
+    out = bytearray()
+    position = 0
+    for _ in range(MAX_CHUNKS):
+        line_end = body.find(b"\r\n", position)
+        if line_end < 0:
+            if len(body) - position > 16 + 1 + _MAX_CHUNK_EXTENSION:
+                raise ChunkError("a chunk-size line that does not end")
+            return bytes(out)  # cut short: what came is kept
+        size_text, _semicolon, extension = body[position:line_end].partition(b";")
+        size_text = size_text.rstrip(b" \t")
+        if not _CHUNK_SIZE.fullmatch(size_text) or len(extension) > _MAX_CHUNK_EXTENSION:
+            raise ChunkError("a chunk size that is not hex digits")
+        size = int(size_text, 16)
+        if size == 0:
+            return bytes(out)
+        if len(out) + size > MAX_DECHUNKED:
+            raise ChunkError("a chunked body larger than this reads")
+        start = line_end + 2
+        out += body[start : start + size]
+        if start + size + 2 > len(body):
+            return bytes(out)  # cut short inside the chunk
+        if body[start + size : start + size + 2] != b"\r\n":
+            raise ChunkError("a chunk not followed by its CRLF")
+        position = start + size + 2  # always past line_end: the reading moves forward
+    raise ChunkError("more chunks than this reads")
+
+
+def decoded_body(raw: bytes) -> Optional[bytes]:
+    """The page body of a raw response with its transfer and content codings undone, up to
+    ``_MAX_BODY`` bytes; ``None`` when it is compressed in a way this cannot undo (br, or a
+    stream that does not inflate), so what the body holds was not read; :class:`ChunkError`
+    when its chunked coding is malformed."""
+    head, _separator, body = raw.partition(b"\r\n\r\n")
+    codings: List[str] = []
+    chunked = False
+    for line in head.split(b"\r\n")[1:]:
+        name, separator, value = line.partition(b":")
+        if not separator:
+            continue
+        name = name.strip().lower()
+        if name == b"transfer-encoding" and b"chunked" in value.lower():
+            chunked = True
+        elif name == b"content-encoding":
+            codings = [c.strip().lower() for c in value.decode("latin1").split(",") if c.strip()]
+    if chunked:
+        body = _dechunk(body)
+    for coding in reversed(codings):
+        if coding == "identity":
+            continue
+        if coding not in ("gzip", "x-gzip", "deflate"):
+            return None
+        # 47: a zlib or a gzip header, detected; raw deflate (what some servers send as
+        # "deflate") is the fallback. A truncated read still inflates as far as it goes.
+        for window in (47, -15):
+            try:
+                body = zlib.decompressobj(window).decompress(body, _MAX_BODY)
+                break
+            except zlib.error:
+                continue
+        else:
+            return None
+    return body[:_MAX_BODY]
 
 
 def _page_complete(reply: bytes) -> bool:
@@ -269,33 +414,104 @@ def _page_complete(reply: bytes) -> bool:
     return length is not None and len(body) >= length
 
 
+#: The error of an HTTP layer that answered with something that is not HTTP: the server's
+#: answer (a TLS service of another protocol), not a layer left unmeasured.
+NOT_HTTP = "the reply is not an HTTP response"
+
+
 def check_http(
     target: Target, address: str, timeout: float, supports_tls13: bool
 ) -> Optional[HttpSecurity]:
     """Fetch and assess the HTTP layer for one endpoint, or explain why it could not."""
     if target.scheme != "https":
         return None  # the cleartext path is handled by check_cleartext_http when TLS fails
-    request = build_request(target.effective_sni or target.host, target.path)
+    request = build_request(target.effective_sni or target.host, target.path, target.port)
     exchange = exchange_over_tls13 if supports_tls13 else exchange_over_tls12
+    raw = b""
+    for _attempt in range(2):  # an empty answer once may be a hiccup; twice, it is the answer
+        _alpn, raw, error = exchange(
+            address,
+            target.port,
+            request,
+            target.effective_sni,
+            timeout,
+            ["http/1.1"],
+            _page_complete,
+        )
+        if error is not None:
+            # ALPN is optional (RFC 7301) and this fetch speaks HTTP/1.1 whatever is agreed:
+            # a server that aborts the handshake over the protocol list (an application that
+            # picks one the client did not name) is asked again without one.
+            _alpn, raw, error = exchange(
+                address, target.port, request, target.effective_sni, timeout, [],
+                _page_complete,
+            )
+        if error is not None:
+            return HttpSecurity(reached=False, error=error)
+        if raw:
+            break
+    if not raw:
+        # The handshake completed and not a byte of reply came back: closed, or out of time.
+        # That is not a response without headers -- judged as one it read "no HSTS, no
+        # CSP..." about headers nobody saw -- nor the server's answer: the HTTP layer was
+        # not measured, so the scan says it is incomplete.
+        reason = "no HTTP response after the TLS handshake"
+        netio.lost("http", reason)
+        return HttpSecurity(reached=False, error=reason)
+    if not raw.startswith(b"HTTP/"):
+        # It answered, with something that is not HTTP: a TLS service of another protocol.
+        return HttpSecurity(reached=False, error=NOT_HTTP)
+    response = parse_http_response(raw)
+    try:
+        body = decoded_body(raw)
+    except ChunkError as exc:
+        # A body this cannot take apart: what it holds (mixed content, SRI) was not read.
+        netio.lost("http", f"malformed chunked body: {exc}")
+        body = None
+    if body is not None:
+        response.mixed_content = scan_mixed_content(body)
+        response.subresources_without_sri = scan_subresource_integrity(
+            body, target.effective_sni or target.host
+        )
+    if response.content_encoding:
+        response.reflects_input = _reflects_input(target, address, timeout, exchange)
+    response.cleartext_redirect = check_cleartext_redirect(target, address, timeout)
+    return response
+
+
+def _with_marker(path: str, marker: str) -> str:
+    base, _hash, _fragment = (path or "/").partition("#")
+    joiner = "&" if "?" in base else "?"
+    return f"{base}{joiner}{REFLECTION_PARAMETER}={marker}"
+
+
+def _reflects_input(
+    target: Target, address: str, timeout: float, exchange: Any
+) -> Optional[bool]:
+    """Whether the compressed page echoes what the request carried: one more GET with a
+    random marker in the query string, looked for in the decoded body. BREACH needs the
+    page to reflect attacker input next to a secret; this measures the reflection, not
+    the secret. ``None`` when the second request failed or its body could not be read."""
+    marker = secrets.token_hex(8)
+    host = target.effective_sni or target.host
     _alpn, raw, error = exchange(
         address,
         target.port,
-        request,
+        build_request(host, _with_marker(target.path, marker), target.port),
         target.effective_sni,
         timeout,
         ["http/1.1"],
         _page_complete,
     )
-    if error is not None:
-        return HttpSecurity(reached=False, error=error)
-    response = parse_http_response(raw)
-    _head, _separator, body = raw.partition(b"\r\n\r\n")
-    response.mixed_content = scan_mixed_content(body)
-    response.subresources_without_sri = scan_subresource_integrity(
-        body, target.effective_sni or target.host
-    )
-    response.cleartext_redirect = check_cleartext_redirect(target, address, timeout)
-    return response
+    if error is not None or not raw.startswith(b"HTTP/"):
+        return None  # no answer to read: the reflection was not measured
+    try:
+        body = decoded_body(raw)
+    except ChunkError:
+        return None
+    if body is None:
+        return None
+    return marker.encode("ascii") in body
 
 
 def check_cleartext_redirect(
@@ -327,7 +543,7 @@ def fetch_cleartext(
 ) -> Tuple[bytes, Optional[str]]:
     """Send ``request`` over a plain TCP socket and read the response, headers first."""
     try:
-        sock = socket.create_connection((host, port), timeout)
+        sock = netio.connect((host, port), timeout)
     except OSError as exc:
         return b"", f"connection failed: {exc}"
     try:
@@ -361,7 +577,7 @@ def check_cleartext_http(
     set so the assessment judges the endpoint rather than dismissing it as unreachable.
     ``None`` when nothing answers or the answer is not HTTP.
     """
-    request = build_request(target.effective_sni or target.host, target.path)
+    request = build_request(target.effective_sni or target.host, target.path, target.port, 80)
     raw, error = fetch_cleartext(address, target.port, request, timeout)
     if error is not None or not raw:
         return None
@@ -401,12 +617,56 @@ def _csp_script_sources(value: str) -> List[str]:
     return directives.get("default-src", [])
 
 
+#: frame-ancestors sources that let any site, or any site over a scheme, frame the page.
+_OPEN_FRAME_SOURCES = ("*", "http:", "https:", "data:", "blob:", "filesystem:")
+
+
+def _frame_ancestors_restrict(value: Optional[str]) -> bool:
+    """Whether a CSP's frame-ancestors actually protects against clickjacking: it is
+    there and names no source that admits any framer (``*``, a bare scheme, a wildcard
+    host such as ``*.com`` or ``https://*``)."""
+    if value is None:
+        return False
+    directives = _csp_directives(value)
+    if "frame-ancestors" not in directives:
+        return False
+    sources = [source.lower() for source in directives["frame-ancestors"]]
+    return not any(
+        source in _OPEN_FRAME_SOURCES or source.lstrip("htps:/").startswith("*")
+        for source in sources
+    )
+
+
 def _csp_findings(value: str, t: Translator) -> List[Finding]:
     """Findings for a present but permissive Content-Security-Policy: a policy that still
-    allows inline script, ``eval``, or scripts from any host gives little XSS protection."""
+    allows inline script, ``eval``, or scripts from any host gives little XSS protection,
+    and one with no script directive at all (``upgrade-insecure-requests`` alone) does
+    not restrict scripts."""
+    directives = _csp_directives(value)
+    findings: List[Finding] = []
+    if not {"script-src", "script-src-elem", "default-src"} & set(directives):
+        findings.append(
+            Finding(
+                "HTTP-CSP-NO-SCRIPT-POLICY",
+                Severity.MEDIUM,
+                t("find.http_csp_no_script_policy.title"),
+                t("find.http_csp_no_script_policy.desc"),
+                remediation=t("find.http_csp_no_script_policy.rem"),
+            )
+        )
+    if "frame-ancestors" in directives and not _frame_ancestors_restrict(value):
+        findings.append(
+            Finding(
+                "HTTP-FRAME-ANCESTORS-OPEN",
+                Severity.MEDIUM,
+                t("find.http_frame_ancestors_open.title"),
+                t("find.http_frame_ancestors_open.desc"),
+                remediation=t("find.http_frame_ancestors_open.rem"),
+                items=directives["frame-ancestors"],
+            )
+        )
     sources = _csp_script_sources(value)
     lowered = [source.lower() for source in sources]
-    findings: List[Finding] = []
     neutralised = any(token.startswith(_CSP_NEUTRALISERS) for token in lowered)
     if "'unsafe-inline'" in lowered and not neutralised:
         findings.append(
@@ -460,7 +720,10 @@ def http_findings(http: Optional[HttpSecurity], t: Optional[Translator] = None) 
         ]
     findings: List[Finding] = []
 
-    if http.hsts is None:
+    # RFC 6797 6.1.1: max-age is REQUIRED, and a browser ignores an STS header without a valid
+    # one -- for the browser that server has no HSTS at all, whatever else the header says.
+    hsts_in_force = http.hsts is not None and http.hsts_max_age is not None
+    if not hsts_in_force:
         findings.append(
             Finding(
                 "HTTP-NO-HSTS",
@@ -470,7 +733,7 @@ def http_findings(http: Optional[HttpSecurity], t: Optional[Translator] = None) 
                 remediation=t("find.http_no_hsts.rem"),
             )
         )
-    elif http.hsts_max_age is not None and http.hsts_max_age < _MIN_HSTS_MAX_AGE:
+    elif (http.hsts_max_age or 0) < _MIN_HSTS_MAX_AGE:
         findings.append(
             Finding(
                 "HTTP-WEAK-HSTS",
@@ -480,7 +743,7 @@ def http_findings(http: Optional[HttpSecurity], t: Optional[Translator] = None) 
                 remediation=t("find.http_weak_hsts.rem"),
             )
         )
-    if http.hsts is not None and not http.hsts_include_subdomains:
+    if hsts_in_force and not http.hsts_include_subdomains:
         findings.append(
             Finding(
                 "HTTP-HSTS-NO-SUBDOMAINS",
@@ -490,10 +753,8 @@ def http_findings(http: Optional[HttpSecurity], t: Optional[Translator] = None) 
                 remediation=t("find.http_hsts_no_subdomains.rem"),
             )
         )
-    if http.hsts_preload and (
-        http.hsts_max_age is None
-        or http.hsts_max_age < _PRELOAD_MIN_MAX_AGE
-        or not http.hsts_include_subdomains
+    if hsts_in_force and http.hsts_preload and (
+        (http.hsts_max_age or 0) < _PRELOAD_MIN_MAX_AGE or not http.hsts_include_subdomains
     ):
         findings.append(
             Finding(
@@ -639,7 +900,12 @@ def http_findings(http: Optional[HttpSecurity], t: Optional[Translator] = None) 
             )
         )
 
+    # CSP frame-ancestors supersedes X-Frame-Options (CSP Level 2, 7.7.3; a browser that knows
+    # both obeys frame-ancestors), so a page that sets it is not missing clickjacking protection.
+    frames_covered = _frame_ancestors_restrict(csp)
     for header, identifier, severity, title_key in _MISSING_HEADER_FINDINGS:
+        if header == "x-frame-options" and frames_covered:
+            continue
         if header in http.missing_headers:
             findings.append(
                 Finding(

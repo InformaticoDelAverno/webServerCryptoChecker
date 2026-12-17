@@ -1,12 +1,13 @@
-"""The AES (Rijndael) block cipher, by hand -- just the encrypt direction.
+"""The AES (Rijndael) block cipher, by hand, and the CBC mode TLS 1.0-1.2 use.
 
 AES-GCM (``aesgcm.py``) only ever encrypts blocks: it XORs a keystream for the
 data and derives its authentication key and tag mask from encrypted blocks too.
-So decryption of a TLS record needs no inverse cipher, and none is written here.
+The CBC suites of TLS 1.0-1.2 decrypt the server's records, so the inverse cipher
+is here as well, for the client that fetches a page over them.
 
-Supports 128- and 256-bit keys, the two the TLS 1.3 AES suites use. Verified
-against the FIPS-197 worked example and, through ``aesgcm.py``, the NIST GCM
-vectors.
+Supports 128-, 192- and 256-bit keys. Verified against the FIPS-197 worked
+example and, through ``aesgcm.py``, the NIST GCM vectors; the CBC mode against
+the NIST SP 800-38A vectors.
 """
 
 from __future__ import annotations
@@ -58,35 +59,140 @@ def expand_key(key: bytes) -> List[List[int]]:
     return words
 
 
+def _word(b0: int, b1: int, b2: int, b3: int) -> int:
+    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+
+
+# The round as four lookup tables (FIPS-197 5.2's "T-tables", as in the Rijndael submission):
+# SubBytes and MixColumns of one byte folded into one 32-bit word, each table the previous one
+# rotated a byte. Built once from the S-box and the same GF(2^8) multiplication, so they hold
+# nothing that is not the standard cipher; a round is then sixteen lookups and XORs instead of
+# a field multiplication per byte, which made a TLS record cost tens of milliseconds -- enough,
+# with several scans at once on a loaded machine, for a server to time the handshake out.
+_T0 = [_word(_xtime2(s, 2), s, s, _xtime2(s, 3)) for s in _SBOX]
+_T1 = [((t >> 8) | (t << 24)) & 0xFFFFFFFF for t in _T0]
+_T2 = [((t >> 8) | (t << 24)) & 0xFFFFFFFF for t in _T1]
+_T3 = [((t >> 8) | (t << 24)) & 0xFFFFFFFF for t in _T2]
+
+
+def pack(round_keys: List[List[int]]) -> List[int]:
+    """The key schedule as 32-bit words, the form :func:`encrypt_words` takes."""
+    return [_word(*word) for word in round_keys]
+
+
 def encrypt_block(block: bytes, round_keys: List[List[int]]) -> bytes:
     """Encrypt one 16-byte block with an expanded key."""
-    rounds = len(round_keys) // 4 - 1
-    state = [[block[row + 4 * col] for col in range(4)] for row in range(4)]
+    return encrypt_words(block, pack(round_keys))
 
-    def add_round_key(index: int) -> None:
-        for col in range(4):
-            word = round_keys[index + col]
-            for row in range(4):
-                state[row][col] ^= word[row]
 
-    add_round_key(0)
+def encrypt_words(block: bytes, keys: List[int]) -> bytes:
+    """Encrypt one 16-byte block with a packed key schedule (:func:`pack`)."""
+    rounds = len(keys) // 4 - 1
+    s0 = int.from_bytes(block[0:4], "big") ^ keys[0]
+    s1 = int.from_bytes(block[4:8], "big") ^ keys[1]
+    s2 = int.from_bytes(block[8:12], "big") ^ keys[2]
+    s3 = int.from_bytes(block[12:16], "big") ^ keys[3]
+    t0, t1, t2, t3 = _T0, _T1, _T2, _T3
     for rnd in range(1, rounds):
-        for row in range(4):
-            for col in range(4):
-                state[row][col] = _SBOX[state[row][col]]
-        for row in range(1, 4):
-            state[row] = state[row][row:] + state[row][:row]
-        for col in range(4):
-            column = [state[row][col] for row in range(4)]
-            state[0][col] = _xtime2(column[0], 2) ^ _xtime2(column[1], 3) ^ column[2] ^ column[3]
-            state[1][col] = column[0] ^ _xtime2(column[1], 2) ^ _xtime2(column[2], 3) ^ column[3]
-            state[2][col] = column[0] ^ column[1] ^ _xtime2(column[2], 2) ^ _xtime2(column[3], 3)
-            state[3][col] = _xtime2(column[0], 3) ^ column[1] ^ column[2] ^ _xtime2(column[3], 2)
-        add_round_key(4 * rnd)
-    for row in range(4):
-        for col in range(4):
-            state[row][col] = _SBOX[state[row][col]]
-    for row in range(1, 4):
-        state[row] = state[row][row:] + state[row][:row]
-    add_round_key(4 * rounds)
-    return bytes(state[row][col] for col in range(4) for row in range(4))
+        k = 4 * rnd
+        s0, s1, s2, s3 = (
+            t0[s0 >> 24] ^ t1[(s1 >> 16) & 0xFF] ^ t2[(s2 >> 8) & 0xFF] ^ t3[s3 & 0xFF] ^ keys[k],
+            t0[s1 >> 24] ^ t1[(s2 >> 16) & 0xFF] ^ t2[(s3 >> 8) & 0xFF] ^ t3[s0 & 0xFF]
+            ^ keys[k + 1],
+            t0[s2 >> 24] ^ t1[(s3 >> 16) & 0xFF] ^ t2[(s0 >> 8) & 0xFF] ^ t3[s1 & 0xFF]
+            ^ keys[k + 2],
+            t0[s3 >> 24] ^ t1[(s0 >> 16) & 0xFF] ^ t2[(s1 >> 8) & 0xFF] ^ t3[s2 & 0xFF]
+            ^ keys[k + 3],
+        )
+    # The last round has no MixColumns: SubBytes and ShiftRows only.
+    box = _SBOX
+    k = 4 * rounds
+    out = bytearray()
+    for a, b, c, d, key in ((s0, s1, s2, s3, keys[k]), (s1, s2, s3, s0, keys[k + 1]),
+                            (s2, s3, s0, s1, keys[k + 2]), (s3, s0, s1, s2, keys[k + 3])):
+        word = _word(box[a >> 24], box[(b >> 16) & 0xFF], box[(c >> 8) & 0xFF], box[d & 0xFF])
+        out += (word ^ key).to_bytes(4, "big")
+    return bytes(out)
+
+
+# --- The inverse cipher, for the CBC suites of TLS 1.0-1.2 ------------------------------ #
+# AES-GCM never decrypts a block, but a CBC record does. FIPS-197 5.3.5's "equivalent inverse
+# cipher": the same round structure with the inverse S-box and InvMixColumns folded into four
+# tables, and a key schedule taken in reverse with InvMixColumns applied to its inner words.
+
+_INV_SBOX = bytes(_SBOX.index(value) for value in range(256))
+_D0 = [
+    _word(_xtime2(s, 0x0E), _xtime2(s, 0x09), _xtime2(s, 0x0D), _xtime2(s, 0x0B))
+    for s in _INV_SBOX
+]
+_D1 = [((t >> 8) | (t << 24)) & 0xFFFFFFFF for t in _D0]
+_D2 = [((t >> 8) | (t << 24)) & 0xFFFFFFFF for t in _D1]
+_D3 = [((t >> 8) | (t << 24)) & 0xFFFFFFFF for t in _D2]
+
+
+def _inv_mix_column(word: int) -> int:
+    box = _SBOX  # D[i][S[x]] is InvMixColumns of x alone: the S-box undoes the inverse one
+    return (_D0[box[word >> 24]] ^ _D1[box[(word >> 16) & 0xFF]]
+            ^ _D2[box[(word >> 8) & 0xFF]] ^ _D3[box[word & 0xFF]])
+
+
+def decryption_keys(key: bytes) -> List[int]:
+    """The packed key schedule :func:`decrypt_words` takes, for ``key``."""
+    words = pack(expand_key(key))
+    rounds = len(words) // 4 - 1
+    keys: List[int] = []
+    for rnd in range(rounds, -1, -1):
+        block = words[4 * rnd : 4 * rnd + 4]
+        keys += block if rnd in (0, rounds) else [_inv_mix_column(word) for word in block]
+    return keys
+
+
+def decrypt_words(block: bytes, keys: List[int]) -> bytes:
+    """Decrypt one 16-byte block with a schedule from :func:`decryption_keys`."""
+    rounds = len(keys) // 4 - 1
+    s0 = int.from_bytes(block[0:4], "big") ^ keys[0]
+    s1 = int.from_bytes(block[4:8], "big") ^ keys[1]
+    s2 = int.from_bytes(block[8:12], "big") ^ keys[2]
+    s3 = int.from_bytes(block[12:16], "big") ^ keys[3]
+    d0, d1, d2, d3 = _D0, _D1, _D2, _D3
+    for rnd in range(1, rounds):
+        k = 4 * rnd
+        s0, s1, s2, s3 = (
+            d0[s0 >> 24] ^ d1[(s3 >> 16) & 0xFF] ^ d2[(s2 >> 8) & 0xFF] ^ d3[s1 & 0xFF] ^ keys[k],
+            d0[s1 >> 24] ^ d1[(s0 >> 16) & 0xFF] ^ d2[(s3 >> 8) & 0xFF] ^ d3[s2 & 0xFF]
+            ^ keys[k + 1],
+            d0[s2 >> 24] ^ d1[(s1 >> 16) & 0xFF] ^ d2[(s0 >> 8) & 0xFF] ^ d3[s3 & 0xFF]
+            ^ keys[k + 2],
+            d0[s3 >> 24] ^ d1[(s2 >> 16) & 0xFF] ^ d2[(s1 >> 8) & 0xFF] ^ d3[s0 & 0xFF]
+            ^ keys[k + 3],
+        )
+    box = _INV_SBOX
+    k = 4 * rounds
+    out = bytearray()
+    for a, b, c, d, key in ((s0, s3, s2, s1, keys[k]), (s1, s0, s3, s2, keys[k + 1]),
+                            (s2, s1, s0, s3, keys[k + 2]), (s3, s2, s1, s0, keys[k + 3])):
+        word = _word(box[a >> 24], box[(b >> 16) & 0xFF], box[(c >> 8) & 0xFF], box[d & 0xFF])
+        out += (word ^ key).to_bytes(4, "big")
+    return bytes(out)
+
+
+def cbc_encrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
+    """AES-CBC over ``data`` (a whole number of blocks; TLS pads it itself)."""
+    keys = pack(expand_key(key))
+    previous, out = iv, bytearray()
+    for start in range(0, len(data), 16):
+        block = bytes(x ^ y for x, y in zip(data[start : start + 16], previous))
+        previous = encrypt_words(block, keys)
+        out += previous
+    return bytes(out)
+
+
+def cbc_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
+    """The inverse of :func:`cbc_encrypt` (``data`` a whole number of blocks)."""
+    keys = decryption_keys(key)
+    previous, out = iv, bytearray()
+    for start in range(0, len(data), 16):
+        block = data[start : start + 16]
+        out += bytes(x ^ y for x, y in zip(decrypt_words(block, keys), previous))
+        previous = block
+    return bytes(out)

@@ -16,12 +16,23 @@ principio de toda la herramienta: datos, no código.
 
 ## Dónde vive y cómo se carga
 
-Hay **un** fichero de política, el que trae el paquete:
+El paquete trae **una** política:
 [`web_crypto_checker/data/algorithms.json`](../../web_crypto_checker/data/algorithms.json).
-La herramienta lo localiza junto al propio paquete y lo carga en cada escaneo.
-Para cambiar el criterio se **edita ese fichero**: no hay una opción `--config`
-ni una variable de entorno que apunte a otro sitio, así que el criterio de una
-instalación es el de su copia de `algorithms.json`.
+Para cambiar el criterio no hace falta tocarla: se exporta una copia
+(`--export-policy mi-politica.json`), se edita y se usa. La línea de órdenes
+busca la política en este orden y usa **el primer fichero que exista**:
+
+1. el que nombra `--config FICHERO`;
+2. el que nombra la variable de entorno `WEB_CRYPTO_CHECKER_CONFIG`;
+3. `./web-crypto-checker.json`, en el directorio actual;
+4. `~/.config/web-crypto-checker/algorithms.json`;
+5. `/etc/web-crypto-checker/algorithms.json`;
+6. la copia incorporada al paquete.
+
+Es el mismo orden que el de sus herramientas hermanas, y sirve para que una
+máquina use siempre su política sin repetir `--config` en cada orden.
+`--show-policy` dice de qué fichero se ha leído la política en uso y enseña el
+orden de búsqueda con una `*` junto al elegido.
 
 El formato es **JSON**. El cargador no acepta TOML ni YAML: la política se lee
 como JSON o no se lee.
@@ -67,19 +78,21 @@ Cada entrada de `vulnerabilities` lleva `id`, `name`, `severity`
 (`critical`/`high`/`medium`/`low`/`info`), una descripción, la remediación y las
 referencias. Lo que la hace detectable es su `detection`: un **árbol de
 condiciones** que la herramienta evalúa contra lo que el servidor ofrece en la
-red. Cada nodo es exactamente **una** de estas claves:
+red (o contra la versión que anuncia su cabecera `Server`). Cada nodo es exactamente **una** de estas claves:
 
 | Clave | Se cumple cuando |
 |---|---|
 | `protocol` | El servidor admite esa versión (p. ej. `{"protocol": "ssl2"}` → DROWN). |
-| `cipher_tag` | Alguna suite ofrecida lleva esa etiqueta de forma (p. ej. `{"cipher_tag": "3des"}` → Sweet32). |
+| `cipher_tag` | Alguna suite ofrecida lleva esa etiqueta de forma (p. ej. `{"cipher_tag": "3des"}` → Sweet32); con `"protocols": [...]`, negociada en una de esas versiones. |
+| `observed` | El escaneo midió eso en la conexión: `http_compression` (la respuesta HTTP sobre TLS llega comprimida), `http_compression_reflected` (además devuelve una marca de la consulta) o `dhe_key_reuse` (dos negociaciones DHE recibieron el mismo valor público). Así se detectan BREACH y Raccoon. |
+| `version` | El producto que nombra la cabecera `Server` tiene una versión dentro de una ventana afectada del aviso oficial (p. ej. nginx, Apache httpd, OpenSSL). Es una coincidencia por versión o indeterminada, nunca confirmada. |
 | `all` | Se cumplen todas las condiciones hijas. |
 | `any` | Se cumple alguna. |
 | `not` | No se cumple la condición hija. |
 
-Así, BEAST es `{"all": [{"any": [{"protocol": "tls1_0"}, {"protocol": "tls1_1"}]}, {"cipher_tag": "cbc"}]}`:
-CBC bajo TLS 1.0 o 1.1. Añadir una vulnerabilidad es añadir una entrada con su
-árbol, no tocar el código.
+Así, BEAST es `{"cipher_tag": "cbc", "protocols": ["ssl3", "tls1_0"]}`: una suite
+CBC negociada en SSL 3.0 o TLS 1.0 (TLS 1.1 lleva IV explícito). Añadir una
+vulnerabilidad es añadir una entrada con su árbol, no tocar el código.
 
 ---
 
@@ -89,15 +102,33 @@ CBC bajo TLS 1.0 o 1.1. Añadir una vulnerabilidad es añadir una entrada con su
 medias; falla al cargar, con el motivo:
 
 - **Una categoría inválida se rechaza.** Si un protocolo, grupo o firma declara
-  una categoría que no existe, el mensaje dice cuál (`'x' is not a valid category`).
-- **La escala de notas no puede estar vacía** (`policy has no grade scale`): sin
-  escala no hay nota.
+  una categoría que no existe, el mensaje dice cuál y de qué entrada se trata
+  (`protocolo 'x': 'y' no es una categoría válida`).
+- **La escala de notas no puede estar vacía** (`la política no trae escala de
+  notas`): sin escala no hay nota. Tiene que ir de la mejor nota a la peor y la
+  última tiene que empezar en 0.
+- **Cada tope de `grade_caps` tiene que ser una condición que la herramienta
+  evalúa**, con un techo que sea una nota de la escala: un nombre con una errata
+  no saltaría nunca, y se rechaza.
 - **La severidad de una vulnerabilidad debe ser válida**, una de las cinco.
 - **Cada nodo de detección necesita exactamente una** de `protocol`,
-  `cipher_tag`, `all`, `any` o `not`; ni cero ni dos.
+  `cipher_tag`, `version`, `observed`, `all`, `any` o `not`; ni cero ni dos. Una
+  regla `version` sin producto o con una ventana que no se puede leer se rechaza,
+  y también un `observed` que no es una de las observaciones que el escaneo hace.
 - Un **algoritmo que la política no conoce** no es un error: los servidores
-  ofrecen nombres que nadie ha catalogado continuamente. Sale como *desconocido*,
-  que es una respuesta, y no penaliza.
+  ofrecen nombres que nadie ha catalogado. Sale como *desconocido*
+  (`ALGORITHM-UNRECOGNISED`), y nunca puntúa como bueno: vale lo mismo que uno
+  débil.
+
+**Los mensajes salen en tu idioma.** El cargador no compone la queja: levanta un
+error que lleva una clave del catálogo y los datos que la rellenan (la ruta, el
+identificador, el valor que escribiste), y quien la imprime la traduce. Con
+`--lang en` verás `policy has no grade scale`; con `--lang es`, la frase de
+arriba. Lo mismo vale para la interpretación de los objetivos: lo que rechaza
+`-p`, un `[` sin cerrar o un puerto fuera de rango se cuentan en castellano.
+Si usas el paquete como biblioteca y no montas un traductor, `str(exc)` sigue
+dando el texto en inglés, y `exc.key` te permite distinguir un rechazo de otro
+sin comparar frases.
 
 La forma de probar lo que editas es escanear con ello: si el fichero no cuadra,
 el error salta al arrancar; si cuadra, el informe refleja ya el criterio nuevo.

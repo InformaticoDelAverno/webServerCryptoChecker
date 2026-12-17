@@ -16,12 +16,23 @@ is the principle of the whole tool: data, not code.
 
 ## Where it lives and how it loads
 
-There is **one** policy file, the one shipped with the package:
+The package ships **one** policy:
 [`web_crypto_checker/data/algorithms.json`](../../web_crypto_checker/data/algorithms.json).
-The tool locates it next to the package itself and loads it on every scan. To
-change the criterion you **edit that file**: there is no `--config` option nor an
-environment variable pointing elsewhere, so an installation's criterion is that
-of its copy of `algorithms.json`.
+Changing the criterion does not mean touching it: export a copy
+(`--export-policy my-policy.json`), edit it and use it. The command line looks
+for the policy in this order and uses **the first file that exists**:
+
+1. the one `--config FILE` names;
+2. the one the `WEB_CRYPTO_CHECKER_CONFIG` environment variable names;
+3. `./web-crypto-checker.json`, in the current directory;
+4. `~/.config/web-crypto-checker/algorithms.json`;
+5. `/etc/web-crypto-checker/algorithms.json`;
+6. the copy bundled with the package.
+
+It is the same order as its sibling tools', and it lets a machine keep its policy
+for every run without repeating `--config` on each command line. `--show-policy`
+says which file the policy in use was read from and prints the search order with
+a `*` next to the one chosen.
 
 The format is **JSON**. The loader accepts neither TOML nor YAML: the policy is
 read as JSON or it is not read.
@@ -66,20 +77,23 @@ version, description and references). Beside it, two directories: the conformanc
 Each `vulnerabilities` entry carries an `id`, `name`, `severity`
 (`critical`/`high`/`medium`/`low`/`info`), a description, a remediation and
 references. What makes it detectable is its `detection`: a **tree of conditions**
-the tool evaluates against what the server offers on the wire. Each node is
+the tool evaluates against what the server offers on the wire (or against the
+version its `Server` header announces). Each node is
 exactly **one** of these keys:
 
 | Key | It holds when |
 |---|---|
 | `protocol` | The server supports that version (e.g. `{"protocol": "ssl2"}` → DROWN). |
-| `cipher_tag` | Some offered suite carries that shape tag (e.g. `{"cipher_tag": "3des"}` → Sweet32). |
+| `cipher_tag` | Some offered suite carries that shape tag (e.g. `{"cipher_tag": "3des"}` → Sweet32); with `"protocols": [...]`, negotiated in one of those versions. |
+| `observed` | The scan measured that on the wire: `http_compression` (the HTTP response over TLS comes compressed), `http_compression_reflected` (it also echoes a marker from the query string) or `dhe_key_reuse` (two DHE handshakes received the same public value). That is how BREACH and Raccoon are detected. |
+| `version` | The product the `Server` header names has a version inside an affected window of the official advisory (e.g. nginx, Apache httpd, OpenSSL). It is a version-based or undetermined match, never a confirmed one. |
 | `all` | Every child condition holds. |
 | `any` | Some child holds. |
 | `not` | The child condition does not hold. |
 
-So BEAST is `{"all": [{"any": [{"protocol": "tls1_0"}, {"protocol": "tls1_1"}]}, {"cipher_tag": "cbc"}]}`:
-CBC under TLS 1.0 or 1.1. Adding a vulnerability is adding an entry with its tree,
-not touching the code.
+So BEAST is `{"cipher_tag": "cbc", "protocols": ["ssl3", "tls1_0"]}`: a CBC suite
+negotiated in SSL 3.0 or TLS 1.0 (TLS 1.1 carries an explicit IV). Adding a
+vulnerability is adding an entry with its tree, not touching the code.
 
 ---
 
@@ -89,15 +103,31 @@ not touching the code.
 half-way; it fails at load, with the reason:
 
 - **An invalid category is rejected.** If a protocol, group or signature declares
-  a category that does not exist, the message says which (`'x' is not a valid category`).
+  a category that does not exist, the message says which, and which entry used it
+  (`protocol 'x': 'y' is not a valid category`).
 - **The grade scale cannot be empty** (`policy has no grade scale`): without a
-  scale there is no grade.
+  scale there is no grade. It has to go from the best grade to the worst and the
+  last one has to start at 0.
+- **Every `grade_caps` cap has to be a condition the tool evaluates**, with a
+  ceiling that is a grade of the scale: a name with a typo would never fire, and
+  it is rejected.
 - **A vulnerability's severity must be valid**, one of the five.
-- **Each detection node needs exactly one** of `protocol`, `cipher_tag`, `all`,
-  `any` or `not`; not zero, not two.
+- **Each detection node needs exactly one** of `protocol`, `cipher_tag`,
+  `version`, `observed`, `all`, `any` or `not`; not zero, not two. A `version` rule
+  without a product or with a window that cannot be read is rejected, and so is an
+  `observed` that is not one of the observations the scan makes.
 - An **algorithm the policy does not know** is not an error: servers offer names
-  nobody has catalogued all the time. It comes out as *unknown*, which is an
-  answer, and it does not penalize.
+  nobody has catalogued. It comes out as *unknown* (`ALGORITHM-UNRECOGNISED`), and
+  it never scores as good: it is worth the same as a weak one.
+
+**The messages come out in your language.** The loader does not compose the
+complaint: it raises an error carrying a catalogue key and the data that fills it
+(the path, the identifier, the value you wrote), and whoever prints it translates
+it. `--lang en` gives `policy has no grade scale`; `--lang es` gives the Spanish
+sentence. The same holds for how targets are read: what `-p` rejects, an
+unbalanced `[`, a port out of range. If you use the package as a library and
+never build a translator, `str(exc)` still gives the English text, and `exc.key`
+lets you tell one refusal from another without matching prose.
 
 The way to test what you edit is to scan with it: if the file does not add up, the
 error fires at startup; if it does, the report already reflects the new criterion.

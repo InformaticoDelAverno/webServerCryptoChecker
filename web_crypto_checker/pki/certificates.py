@@ -22,17 +22,21 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import functools
 import hashlib
+import ipaddress
 import socket
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from ..crypto import asn1, ec, ecdsa, ed25519, rsa
+from .. import netio
+from ..crypto import asn1, ec, ecdsa, ed448, ed25519, rsa
 from ..crypto.asn1 import Asn1Error, Node
-from ..models import CertificateChain, CertificateInfo, TrustStatus
+from ..i18n import TranslatableError
+from ..models import ALL_REASONS, CertificateChain, CertificateInfo, CrlPoint, TrustStatus
 from ..tls.constants import (
     CONTENT_TYPE_ALERT,
     CONTENT_TYPE_HANDSHAKE,
@@ -40,17 +44,33 @@ from ..tls.constants import (
     HANDSHAKE_TYPE_SERVER_HELLO_DONE,
     LEGACY_CIPHER_SUITES,
     PROTOCOL_VERSIONS,
+    SIGNATURE_SCHEMES,
     alert_description,
+    offered_groups,
 )
 from ..tls.messages import build_client_hello, read_handshake
-from ..tls.probe import DEFAULT_TIMEOUT, Connect, _recv_exact
+from ..tls.probe import (
+    DEFAULT_TIMEOUT,
+    FLIGHT_TOO_LARGE,
+    MAX_FLIGHT_BYTES,
+    MAX_FLIGHT_RECORDS,
+    Connect,
+    _recv_exact,
+)
 from ..tls.wire import Reader, TlsError
 from . import ct
 from .roca import is_roca_vulnerable
 
 _TLS12 = PROTOCOL_VERSIONS[1]
-_DEFAULT_GROUPS = [0x001D, 0x0017, 0x0018, 0x0019]
-_DEFAULT_SIGNATURE_SCHEMES = [0x0804, 0x0805, 0x0806, 0x0401, 0x0403, 0x0503, 0x0807]
+#: Every group and every signature scheme the tool knows, offered when reading the
+#: certificate: a server whose only key is RSA-PSS, Ed448, P-224 or P-192, or whose only
+#: SignatureAndHashAlgorithm is SHA-1, otherwise refused the handshake and its
+#: certificate was never seen.
+#: Brainpool and ffdhe4096-8192 too (R7-W-03): the TLS 1.2 Certificate travels before any key
+#: is agreed, so a group this client could not compute still shows the certificate.
+_DEFAULT_GROUPS = offered_groups(
+    [0x001D, 0x0017, 0x0018, 0x0019, 0x001E, 0x0015, 0x0013, 0x0100, 0x0101])
+_DEFAULT_SIGNATURE_SCHEMES = list(SIGNATURE_SCHEMES)
 
 _SIGNATURE_ALGORITHMS = {
     "1.2.840.113549.1.1.11": "sha256WithRSAEncryption",
@@ -58,18 +78,36 @@ _SIGNATURE_ALGORITHMS = {
     "1.2.840.113549.1.1.13": "sha512WithRSAEncryption",
     "1.2.840.113549.1.1.5": "sha1WithRSAEncryption",
     "1.2.840.113549.1.1.4": "md5WithRSAEncryption",
+    "1.2.840.113549.1.1.2": "md2WithRSAEncryption",
+    "1.2.840.113549.1.1.3": "md4WithRSAEncryption",
+    "1.2.840.113549.1.1.14": "sha224WithRSAEncryption",
+    "1.2.840.10040.4.3": "dsaWithSHA1",
+    "2.16.840.1.101.3.4.3.1": "dsa-with-SHA224",
+    "2.16.840.1.101.3.4.3.2": "dsa-with-SHA256",
     "1.2.840.113549.1.1.10": "rsassaPss",
     "1.2.840.10045.4.3.2": "ecdsa-with-SHA256",
     "1.2.840.10045.4.3.3": "ecdsa-with-SHA384",
     "1.2.840.10045.4.3.4": "ecdsa-with-SHA512",
-    "1.2.840.10045.4.3.1": "ecdsa-with-SHA1",
+    # RFC 5758 3.2: ecdsa-with-SHA224 is 1.2.840.10045.4.3.1; ecdsa-with-SHA1 is the older
+    # 1.2.840.10045.4.1 of RFC 3279 2.2.3, outside the ecdsa-with-SHA2 arc.
+    "1.2.840.10045.4.3.1": "ecdsa-with-SHA224",
+    "1.2.840.10045.4.1": "ecdsa-with-SHA1",
     "1.3.101.112": "Ed25519",
+    "1.3.101.113": "Ed448",
 }
 _KEY_ALGORITHMS = {
     "1.2.840.113549.1.1.1": "RSA",
+    "1.2.840.113549.1.1.10": "RSA",  # an RSASSA-PSS-only key is an RSA key (RFC 4055)
     "1.2.840.10045.2.1": "EC",
     "1.3.101.112": "Ed25519",
+    "1.3.101.113": "Ed448",
+    "1.2.840.10040.4.1": "DSA",
 }
+#: KeyUsage bits by position (RFC 5280 4.2.1.3), bit 0 being the high bit of the first byte.
+_KEY_USAGE_BITS = (
+    "digitalSignature", "nonRepudiation", "keyEncipherment", "dataEncipherment",
+    "keyAgreement", "keyCertSign", "cRLSign", "encipherOnly", "decipherOnly",
+)
 _CURVES = {
     "1.2.840.10045.3.1.7": ("P-256", 256),
     "1.3.132.0.34": ("P-384", 384),
@@ -99,6 +137,13 @@ _OID_CA_ISSUERS = "1.3.6.1.5.5.7.48.2"
 _OID_CRL_DISTRIBUTION = "2.5.29.31"
 _OID_SCT = "1.3.6.1.4.1.11129.2.4.2"
 _OID_TLS_FEATURE = "1.3.6.1.5.5.7.1.24"
+# The extension OIDs this tool actually processes. RFC 5280 4.2: a certificate with a critical
+# extension outside this set carries semantics the validator cannot honour, so it must be
+# rejected rather than silently trusted. (NameConstraints is processed during path validation.)
+_RECOGNISED_CRITICAL_OIDS = frozenset({
+    _OID_KEY_USAGE, _OID_SAN, _OID_BASIC_CONSTRAINTS, _OID_NAME_CONSTRAINTS, _OID_EKU,
+    _OID_AIA, _OID_CRL_DISTRIBUTION, _OID_SCT, _OID_TLS_FEATURE,
+})
 _TLS_FEATURE_STATUS_REQUEST = 5  # the value that makes a certificate "must-staple"
 _GENERAL_NAME_EMAIL = 1
 _GENERAL_NAME_DNS = 2
@@ -151,13 +196,17 @@ def _public_key(spki: Node, info: CertificateInfo) -> None:
     algorithm = spki.children[0]
     key_type = _KEY_ALGORITHMS.get(_oid(algorithm.children[0]), _oid(algorithm.children[0]))
     info.key_type = key_type
-    if key_type == "RSA":
+    if key_type == "DSA" and len(algorithm.children) > 1:
+        # Dss-Parms ::= SEQUENCE { p, q, g }: the strength is the size of p.
+        info.key_bits = algorithm.children[1].children[0].integer().bit_length()
+    elif key_type == "RSA":
         # The BIT STRING's first octet is the count of unused bits (always 0
         # here); the rest is a DER RSAPublicKey SEQUENCE { modulus, exponent }.
         rsa_key = asn1.parse(spki.children[1].content[1:])
         modulus = rsa_key.children[0].integer()
         info.key_bits = modulus.bit_length()
         info.roca_vulnerable = is_roca_vulnerable(modulus)
+        info.rsa_exponent = rsa_key.children[1].integer()
     elif key_type == "EC":
         curve_name, curve_bits = _CURVES.get(_oid(algorithm.children[1]), ("", None))
         info.curve = curve_name
@@ -172,20 +221,58 @@ def _general_name_uri(name: Node) -> Optional[str]:
 
 
 def _parse_aia(value: bytes, info: CertificateInfo) -> None:
-    """The OCSP responder and caIssuers URLs from an Authority Information Access ext."""
+    """The OCSP responder and caIssuers URLs from an Authority Information Access ext,
+    every one in the certificate's order: they are alternatives (RFC 5280 4.2.2.1), and a
+    client takes the first it can fetch. ``ocsp_url`` and ``ca_issuers_url`` are the first."""
     for access in asn1.parse(value).children:
         method = _oid(access.children[0])
-        if method == _OID_OCSP:
-            info.ocsp_url = _general_name_uri(access.children[1]) or info.ocsp_url
-        elif method == _OID_CA_ISSUERS:
-            info.ca_issuers_url = _general_name_uri(access.children[1]) or info.ca_issuers_url
+        url = _general_name_uri(access.children[1])
+        if url and method == _OID_OCSP:
+            info.ocsp_urls.append(url)
+        elif url and method == _OID_CA_ISSUERS:
+            info.ca_issuers_urls.append(url)
+    info.ocsp_url = info.ocsp_urls[0] if info.ocsp_urls else ""
+    info.ca_issuers_url = info.ca_issuers_urls[0] if info.ca_issuers_urls else ""
+
+
+def _context(node: Node, number: int) -> Optional[Node]:
+    """The ``[number]`` context-tagged child of ``node``, or ``None``."""
+    return next((child for child in node.children
+                 if child.tag_class == asn1.CLASS_CONTEXT and child.tag_number == number), None)
 
 
 def _parse_crl_distribution(value: bytes, info: CertificateInfo) -> None:
-    """The CRL URLs from the distribution points' full names."""
+    """The CRL URLs from the distribution points' full names (RFC 5280 4.2.1.13).
+
+    A DistributionPoint is ``{ distributionPoint [0] OPTIONAL, reasons [1] OPTIONAL,
+    cRLIssuer [2] OPTIONAL }``, and its name a CHOICE of ``fullName [0]`` and
+    ``nameRelativeToCRLIssuer [1]``. A point with no name (only reasons and a cRLIssuer)
+    or with a relative one names no URL to fetch: it is skipped, never a reason to lose
+    the certificate (R4-01). The reasons a point names are kept: its list covers only
+    those, and "not on it" says nothing about the others (R5-A-02)."""
     for point in asn1.parse(value).children:
-        names = point.children[0].children[0].children  # DistributionPoint [0][0] fullName
-        info.crl_urls.extend(filter(None, (_general_name_uri(name) for name in names)))
+        name = _context(point, 0)
+        full = _context(name, 0) if name is not None else None
+        names = full.children if full is not None else []
+        urls = [url for url in map(_general_name_uri, names) if url]
+        reasons = _context(point, 1)
+        info.crl_urls.extend(urls)
+        if urls:
+            info.crl_points.append(CrlPoint(
+                urls=urls,
+                reasons=reason_flags(reasons.content) if reasons is not None else ALL_REASONS,
+                crl_issuer=_context(point, 2) is not None,
+            ))
+
+
+def reason_flags(content: bytes) -> int:
+    """A ReasonFlags BIT STRING's content (its unused-bits byte, then the bits) as a mask
+    of :data:`~..models.ALL_REASONS`: bit ``n`` of the string is ``1 << n``."""
+    mask = 0
+    for position in range(8 * (len(content) - 1)):
+        if content[1 + position // 8] & (0x80 >> (position % 8)):
+            mask |= 1 << position
+    return mask & ALL_REASONS
 
 
 def _count_scts(value: bytes) -> int:
@@ -223,10 +310,22 @@ def _basic_constraints(value: bytes) -> Tuple[bool, Optional[int]]:
     return is_ca, path_length
 
 
-def _key_usage_cert_sign(value: bytes) -> bool:
-    """Whether a KeyUsage BIT STRING asserts keyCertSign (bit 5, RFC 5280 4.2.1.3)."""
+def _key_usages(value: bytes) -> List[str]:
+    """Every bit a KeyUsage BIT STRING asserts, by name (RFC 5280 4.2.1.3)."""
     content = asn1.parse(value).content  # one unused-bits byte, then the bits
-    return len(content) >= 2 and bool(content[1] & 0x04)
+    bits = content[1:]
+    return [
+        name for position, name in enumerate(_KEY_USAGE_BITS)
+        if position // 8 < len(bits) and bits[position // 8] & (0x80 >> (position % 8))
+    ]
+
+
+
+def _ip_text(octets: bytes) -> Optional[str]:
+    """An iPAddress GeneralName (4 or 16 octets) as text, ``None`` for any other length."""
+    if len(octets) in (4, 16):
+        return str(ipaddress.ip_address(octets))
+    return None
 
 
 def _extended_key_usages(value: bytes) -> List[str]:
@@ -286,32 +385,65 @@ def _general_subtrees(value: bytes) -> Tuple[List[Tuple[int, bytes]], List[Tuple
 def _extensions(extensions: Node, info: CertificateInfo) -> None:
     for extension in extensions.children:
         oid = _oid(extension.children[0])
+        # The extension is SEQUENCE { extnID, critical BOOLEAN DEFAULT FALSE, extnValue }: a
+        # three-child form carries an explicit critical flag (DER BOOLEAN TRUE = 0xFF).
+        critical = len(extension.children) == 3 and extension.children[1].content != b"\x00"
         value = extension.children[-1].content  # skips the optional 'critical' BOOLEAN
-        if oid == _OID_SAN:
-            info.has_san = True  # recorded even when it carries no dNSName (RFC 6125 6.4.4)
-            for general_name in asn1.parse(value).children:
-                if general_name.tag_class == asn1.CLASS_CONTEXT and (
-                    general_name.tag_number == _GENERAL_NAME_DNS
-                ):
-                    info.sans.append(general_name.content.decode("ascii", "replace"))
-        elif oid == _OID_BASIC_CONSTRAINTS:
-            info.is_ca, info.path_length = _basic_constraints(value)
-        elif oid == _OID_KEY_USAGE:
-            info.key_cert_sign = _key_usage_cert_sign(value)
-        elif oid == _OID_EKU:
-            info.extended_key_usages = _extended_key_usages(value)
-        elif oid == _OID_AIA:
-            _parse_aia(value, info)
-        elif oid == _OID_CRL_DISTRIBUTION:
-            _parse_crl_distribution(value, info)
-        elif oid == _OID_SCT:
-            info.sct_count = _count_scts(value)
-        elif oid == _OID_TLS_FEATURE:
-            info.ocsp_must_staple = _tls_feature_must_staple(value)
+        if critical and oid not in _RECOGNISED_CRITICAL_OIDS:
+            info.unhandled_critical.append(oid)
+        try:
+            _extension(oid, value, info)
+        except (Asn1Error, IndexError, ValueError, UnicodeError):
+            # An extension this reader cannot follow costs that extension, never the whole
+            # certificate (R4-01): the certificate is still graded on its key and signature.
+            # What the extension said is unknown, so it is not trusted to have said nothing:
+            # it counts like a critical extension not processed (the path is not trusted),
+            # and the scan says the certificate was only read in part.
+            # (Only an extension this tool reads can fail here, so it is not on the
+            # unhandled-critical list yet.)
+            info.unreadable_extensions.append(oid)
+            info.unhandled_critical.append(oid)
+
+
+def _extension(oid: str, value: bytes, info: CertificateInfo) -> None:
+    """Read one extension the tool processes into ``info``."""
+    if oid == _OID_SAN:
+        info.has_san = True  # recorded even when it carries no dNSName (RFC 6125 6.4.4)
+        for general_name in asn1.parse(value).children:
+            # GeneralName is a CHOICE of context tags; [2] dNSName, [7] iPAddress.
+            if general_name.tag_number == _GENERAL_NAME_DNS:
+                info.sans.append(general_name.content.decode("ascii", "replace"))
+            elif general_name.tag_number == _GENERAL_NAME_IP:
+                info.ip_sans.extend(filter(None, [_ip_text(general_name.content)]))
+    elif oid == _OID_BASIC_CONSTRAINTS:
+        info.is_ca, info.path_length = _basic_constraints(value)
+    elif oid == _OID_KEY_USAGE:
+        info.key_usages = _key_usages(value)
+        info.key_cert_sign = "keyCertSign" in info.key_usages
+    elif oid == _OID_EKU:
+        info.extended_key_usages = _extended_key_usages(value)
+    elif oid == _OID_AIA:
+        _parse_aia(value, info)
+    elif oid == _OID_CRL_DISTRIBUTION:
+        _parse_crl_distribution(value, info)
+    elif oid == _OID_SCT:
+        info.sct_count = _count_scts(value)
+    elif oid == _OID_TLS_FEATURE:
+        info.ocsp_must_staple = _tls_feature_must_staple(value)
+
+
+#: The largest certificate and the longest chain the scanner reads. A real
+#: certificate is a few kilobytes (a thousand SANs fit in 64 KiB) and a real chain
+#: three or four certificates; beyond these the bytes come from a server trying to
+#: exhaust the scanner, and the chain is reported as unusable rather than parsed.
+MAX_CERTIFICATE_BYTES = 64 * 1024
+MAX_CHAIN_CERTIFICATES = 16
 
 
 def _split_certificate(der: bytes) -> Tuple[Node, int]:
     """Parse a Certificate; return it and the tbs child offset a version tag adds."""
+    if len(der) > MAX_CERTIFICATE_BYTES:
+        raise Asn1Error(f"larger than {MAX_CERTIFICATE_BYTES // 1024} KiB")
     certificate = asn1.parse(der)
     first = certificate.children[0].children[0]
     index = 1 if first.tag_class == asn1.CLASS_CONTEXT and first.tag_number == 0 else 0
@@ -332,8 +464,42 @@ def spki_der(der: bytes) -> bytes:
         raise CertificateError(f"cannot read public key info: {exc}") from exc
 
 
+def _signature_name(algorithm: Node) -> str:
+    """The certificate's signature algorithm by name, its dotted OID when unknown.
+
+    RSASSA-PSS names its hash in the parameters, so the hash is part of the name when
+    it is not SHA-256 or stronger: ``rsassaPss (sha1)`` must read as SHA-1, and a PSS
+    hash this tool cannot read must not read as a good signature.
+    """
+    oid = _oid(algorithm.children[0])
+    name = _SIGNATURE_ALGORITHMS.get(oid, oid)
+    if oid == _RSA_PSS_OID:
+        parameters = _pss_parameters(algorithm)
+        if parameters is None:
+            return f"{name} (unknown hash)"
+        if parameters[0] == "sha1":
+            return f"{name} (sha1)"
+    return name
+
+
 def parse_certificate(der: bytes) -> CertificateInfo:
     """Parse one DER certificate into a :class:`CertificateInfo`."""
+    info = _parse_certificate(der)
+    if info.is_self_signed:
+        # Self-issued is not self-signed (RFC 5280 6.1): a CA renewing its key under the
+        # same name issues itself a certificate signed by its other key (R5-A-04).
+        info.is_self_signed = _self_signed(der)
+    return info
+
+
+@functools.lru_cache(maxsize=512)
+def _self_signed(der: bytes) -> bool:
+    signed = _signed_cert(der)
+    return signed is not None and signed.self_signed
+
+
+def _parse_certificate(der: bytes) -> CertificateInfo:
+    """Parse one DER certificate; ``is_self_signed`` is only "self-issued" here."""
     try:
         certificate, index = _split_certificate(der)
         tbs = certificate.children[0]
@@ -347,9 +513,7 @@ def parse_certificate(der: bytes) -> CertificateInfo:
 
         info = CertificateInfo()
         info.serial = format(serial.integer(), "X")
-        info.signature_algorithm = _SIGNATURE_ALGORITHMS.get(
-            _oid(signature_algorithm.children[0]), _oid(signature_algorithm.children[0])
-        )
+        info.signature_algorithm = _signature_name(signature_algorithm)
         info.issuer = _name(issuer)
         info.subject = _name(subject)
         info.not_before = _time(validity.children[0])
@@ -382,7 +546,11 @@ def _parse_certificate_message(body: bytes) -> List[bytes]:
 def _collect_certificate(sock: socket.socket) -> Tuple[List[bytes], Optional[str]]:
     buffer = b""
     consumed = 0
+    records = 0
     while True:
+        records += 1
+        if records > MAX_FLIGHT_RECORDS or len(buffer) > MAX_FLIGHT_BYTES:
+            return [], FLIGHT_TOO_LARGE
         header = _recv_exact(sock, 5)
         if header is None:
             return [], "server closed the connection before the certificate"
@@ -431,8 +599,11 @@ def retrieve_certificate_chain(
         server_name=sni,
         groups=_DEFAULT_GROUPS,
         signature_schemes=_DEFAULT_SIGNATURE_SCHEMES,
+        # As in the enumeration: a server that requires extended_master_secret (RFC 7627) refuses
+        # the hello without it, and only the cleartext Certificate is read here.
+        offer_extended_master_secret=True,
     )
-    opener: Connect = connect if connect is not None else socket.create_connection
+    opener: Connect = connect if connect is not None else netio.connect
     try:
         sock = opener((host, port), timeout)
     except OSError as exc:
@@ -461,27 +632,67 @@ def cn_of(subject: str) -> str:
 
 
 def name_matches(pattern: str, host: str) -> bool:
-    """Whether a certificate name (possibly a ``*.`` wildcard) covers a host."""
+    """Whether a certificate name (possibly a ``*.`` wildcard) covers a host.
+
+    A wildcard covers exactly one label, and only under at least two more: ``*.com``
+    or ``*.test`` would cover a whole top-level domain, which no browser accepts (CA/B
+    Forum BR 3.2.2.6). A public suffix of two labels (``*.co.uk``) cannot be told apart
+    without the Public Suffix List, which this tool does not carry.
+    """
     if pattern == host:
         return True
     if pattern.startswith("*."):
         suffix = pattern[1:]
+        if suffix.count(".") < 2:
+            return False
         if host.endswith(suffix):
             head = host[: -len(suffix)]
             return bool(head) and "." not in head
     return False
 
 
+def _ip_literal(host: str) -> Optional[str]:
+    try:
+        return str(ipaddress.ip_address(host.strip("[]")))
+    except ValueError:
+        return None
+
+
 def hostname_matches(host: str, leaf: CertificateInfo) -> bool:
-    candidates = list(leaf.sans)
-    if not candidates and not leaf.has_san:
-        # The CN is a match candidate only for a legacy certificate with no SAN at all. When a
-        # SAN is present the CN is ignored, even if it carried no dNSName (RFC 6125 6.4.4).
-        common_name = cn_of(leaf.subject)
-        if common_name:
-            candidates = [common_name]
-    host_lower = host.lower()
-    return any(name_matches(candidate.lower(), host_lower) for candidate in candidates)
+    """Whether the leaf is valid for ``host``, the way a browser decides it.
+
+    Only the subjectAltName counts (RFC 9525 6.3; browsers stopped reading the CN years
+    ago), and an IP address is matched against the ``iPAddress`` entries alone, as
+    octets: a dNSName that happens to spell the address is not an IP identity (RFC 9525
+    6.2).
+    """
+    address = _ip_literal(host)
+    if address is not None:
+        return address in {_ip_literal(entry) for entry in leaf.ip_sans}
+    host_lower = host.lower().rstrip(".")
+    return any(name_matches(candidate.lower(), host_lower) for candidate in leaf.sans)
+
+
+#: The longest validity the CA/Browser Forum Baseline Requirements allow a TLS server
+#: certificate, by the date it was issued (notBefore): 825 days from 2018-03-01, 398
+#: from 2020-09-01, and the SC-081 schedule -- 200 days from 2026-03-15, 100 from
+#: 2027-03-15 and 47 from 2029-03-15. Newest first.
+MAXIMUM_VALIDITY_SCHEDULE: Tuple[Tuple[int, int], ...] = (
+    (int(datetime(2029, 3, 15, tzinfo=timezone.utc).timestamp()), 47),
+    (int(datetime(2027, 3, 15, tzinfo=timezone.utc).timestamp()), 100),
+    (int(datetime(2026, 3, 15, tzinfo=timezone.utc).timestamp()), 200),
+    (int(datetime(2020, 9, 1, tzinfo=timezone.utc).timestamp()), 398),
+    (0, 825),
+)
+
+
+def maximum_validity_days(not_before: int) -> int:
+    """The longest validity the Baseline Requirements allowed on the day a certificate
+    was issued (its notBefore)."""
+    # A certificate issued before 1970 (UTCTime reaches back to 1950) came before every
+    # entry of the schedule: the oldest limit is the one that applies to it.
+    return next((days for since, days in MAXIMUM_VALIDITY_SCHEDULE if not_before >= since),
+                MAXIMUM_VALIDITY_SCHEDULE[-1][1])
 
 
 # --------------------------------------------------------------------------- #
@@ -491,6 +702,7 @@ def hostname_matches(host: str, leaf: CertificateInfo) -> bool:
 _RSA_KEY_OID = "1.2.840.113549.1.1.1"
 _EC_KEY_OID = "1.2.840.10045.2.1"
 _ED25519_OID = "1.3.101.112"  # RFC 8410: the OID for both the key and the signature
+_ED448_OID = "1.3.101.113"
 _RSA_PKCS1_HASHES = {
     "1.2.840.113549.1.1.11": "sha256",
     "1.2.840.113549.1.1.12": "sha384",
@@ -530,7 +742,7 @@ class _SignedCert:
     rsa_key: Optional[Tuple[int, int]]  # (modulus, exponent) if the key is RSA
     ec_curve: Optional[ec.Curve]  # the curve if the key is a supported EC one
     ec_point: bytes  # the uncompressed EC public point
-    ed_public: bytes  # the 32-byte public key if the key is Ed25519
+    ed_public: bytes  # the raw public key if the key is Ed25519 (32 bytes) or Ed448 (57)
     pss_params: Optional[Tuple[str, str, int]]  # (hash, MGF1 hash, salt) if PSS-signed
     # NameConstraints (RFC 5280 4.2.1.10), as (GeneralName form, value) pairs:
     identities: List[Tuple[int, bytes]] = field(default_factory=list)  # this cert's own names
@@ -538,6 +750,14 @@ class _SignedCert:
     excluded: List[Tuple[int, bytes]] = field(default_factory=list)  # excludedSubtrees bases
     has_san: bool = False  # whether the cert carries a SAN extension at all
     common_name: str = ""  # the subject CN, used as a hostname only for a leaf with no SAN
+    # critical extensions we cannot process
+    unhandled_critical: List[str] = field(default_factory=list)
+    ed_algorithm: str = ""  # which EdDSA the ed_public key is for (its OID)
+    extended_key_usages: List[str] = field(default_factory=list)  # empty: unrestricted
+    der: bytes = b""  # the certificate itself: a trust anchor's, to ask about revocation
+    # Self-issued and its key identifiers name itself (no authority key identifier, or one
+    # equal to its subject key identifier): it says it signed itself.
+    claims_self: bool = False
 
 
 def _pss_parameters(algorithm: Node) -> Optional[Tuple[str, str, int]]:
@@ -576,10 +796,15 @@ def _find_extension(tbs: Node, index: int, oid: str) -> Optional[bytes]:
     return None
 
 
-def _signed_cert(der: bytes) -> Optional[_SignedCert]:
-    """Extract the verification material, or ``None`` if the DER cannot be parsed."""
+@functools.lru_cache(maxsize=1024)
+def _signed_cert(der: bytes, anchor: bool = False) -> Optional[_SignedCert]:
+    """Extract the verification material, or ``None`` if the DER cannot be parsed. Kept
+    once per certificate: a chain is looked at by several checks. An ``anchor`` (a root of
+    the trust store) is self-signed by its name alone -- the store vouches for it, its
+    self-signature is not checked (as OpenSSL does; R6-BC-03): only what the server sends
+    is verified."""
     try:
-        parsed = parse_certificate(der)  # extension-level facts: BasicConstraints, validity
+        parsed = _parse_certificate(der)  # extension-level facts: BasicConstraints, validity
         certificate, index = _split_certificate(der)
         tbs = certificate.children[0]
         signature_oid = _oid(certificate.children[1].children[0])
@@ -614,14 +839,14 @@ def _signed_cert(der: bytes) -> Optional[_SignedCert]:
         elif key_oid == _EC_KEY_OID:
             ec_curve = ec.CURVES_BY_OID.get(_oid(spki.children[0].children[1]))
             ec_point = key_bits
-        elif key_oid == _ED25519_OID:
-            ed_public = key_bits  # the raw 32-byte public key
+        elif key_oid in (_ED25519_OID, _ED448_OID):
+            ed_public = key_bits  # the raw public key
 
-        return _SignedCert(
+        signed = _SignedCert(
             tbs=tbs.raw,
             signature_oid=signature_oid,
             rsa_signature=signature,
-            self_signed=issuer.raw == subject.raw,
+            self_signed=False,
             is_ca=parsed.is_ca,
             path_length=parsed.path_length,
             key_cert_sign=parsed.key_cert_sign,
@@ -639,9 +864,39 @@ def _signed_cert(der: bytes) -> Optional[_SignedCert]:
             excluded=excluded,
             has_san=parsed.has_san,
             common_name=cn_of(parsed.subject),
+            unhandled_critical=parsed.unhandled_critical,
+            ed_algorithm=key_oid if ed_public else "",
+            extended_key_usages=parsed.extended_key_usages,
+            der=der,
         )
+        if issuer.raw == subject.raw:
+            signed.claims_self = _names_itself(tbs, index)
+            if anchor:
+                signed.self_signed = True
+                return signed
+            verified = verify_signature(signed.tbs, signed.signature_oid, signed.rsa_signature,
+                                        signed, signed.pss_params)
+            signed.self_signed = verified is True or (verified is None and signed.claims_self)
+        return signed
     except (Asn1Error, CertificateError, IndexError, ValueError):
         return None
+
+
+_OID_SKI = "2.5.29.14"
+_OID_AKI = "2.5.29.35"
+
+
+def _names_itself(tbs: Node, index: int) -> bool:
+    """Whether a self-issued certificate's key identifiers say its own key signed it (RFC
+    5280 4.2.1.1-2): no authority key identifier, or one equal to its subject key
+    identifier. A key-rollover certificate names the other key."""
+    authority = _find_extension(tbs, index, _OID_AKI)
+    if authority is None:
+        return True
+    key_id = _context(asn1.parse(authority), 0)
+    subject_key = _find_extension(tbs, index, _OID_SKI)
+    return key_id is None or (
+        subject_key is not None and asn1.parse(subject_key).content == key_id.content)
 
 
 def verify_signature(
@@ -655,12 +910,16 @@ def verify_signature(
     """
     rsa_hash = _RSA_PKCS1_HASHES.get(signature_oid)
     if rsa_hash is not None:
-        if signer.rsa_key is None:
+        if signer.rsa_key is None or not rsa.verifiable_key(*signer.rsa_key):
             return None
         modulus, exponent = signer.rsa_key
         return rsa.verify_pkcs1(modulus, exponent, signature, signed, rsa_hash)
     if signature_oid == _RSA_PSS_OID:
-        if signer.rsa_key is None or pss_params is None:
+        if (
+            signer.rsa_key is None
+            or pss_params is None
+            or not rsa.verifiable_key(*signer.rsa_key)
+        ):
             return None
         modulus, exponent = signer.rsa_key
         hash_name, mgf_hash_name, salt_length = pss_params
@@ -678,9 +937,13 @@ def verify_signature(
             return None
         return ecdsa.verify(signer.ec_curve, signer.ec_point, r, s, signed, ecdsa_hash)
     if signature_oid == _ED25519_OID:
-        if not signer.ed_public:
+        if not signer.ed_public or signer.ed_algorithm != _ED25519_OID:
             return None
         return ed25519.verify(signer.ed_public, signed, signature)
+    if signature_oid == _ED448_OID:
+        if not signer.ed_public or signer.ed_algorithm != _ED448_OID:
+            return None
+        return ed448.verify(signer.ed_public, signed, signature)
     return None  # a signature algorithm this does not verify
 
 
@@ -692,39 +955,84 @@ def _verify_link(cert: _SignedCert, issuer: _SignedCert) -> Optional[bool]:
     )
 
 
+#: The notes :func:`verify_chain_signatures` can return, as literals (they travel in
+#: the JSON as written) and, for the human formats, the catalogue key that says the
+#: same in the report's language.
+SIGNATURE_NOTE_UNPARSED = "a certificate could not be parsed to verify its signature"
+SIGNATURE_NOTE_NO_LINK = "the presented chain offers no link to verify without its root"
+SIGNATURE_NOTE_MISMATCH = "a certificate signature did not verify against its issuer"
+SIGNATURE_NOTE_UNVERIFIED_ALGORITHM = "a chain signature uses an algorithm not verified here"
+SIGNATURE_NOTE_OK = "every presented certificate signature verifies"
+SIGNATURE_NOTE_KEYS: Dict[str, str] = {
+    SIGNATURE_NOTE_UNPARSED: "rep.con.signote.unparsed",
+    SIGNATURE_NOTE_NO_LINK: "rep.con.signote.no_link",
+    SIGNATURE_NOTE_MISMATCH: "rep.con.signote.mismatch",
+    SIGNATURE_NOTE_UNVERIFIED_ALGORITHM: "rep.con.signote.unverified_algorithm",
+    SIGNATURE_NOTE_OK: "rep.con.signote.ok",
+}
+
+#: The code each note travels under in the JSON report, beside its text in the
+#: report's language: a parser matches on the code, a person reads the text.
+SIGNATURE_NOTE_CODES: Dict[str, str] = {
+    SIGNATURE_NOTE_UNPARSED: "unparsed",
+    SIGNATURE_NOTE_NO_LINK: "no-link",
+    SIGNATURE_NOTE_MISMATCH: "mismatch",
+    SIGNATURE_NOTE_UNVERIFIED_ALGORITHM: "unverified-algorithm",
+    SIGNATURE_NOTE_OK: "all-verify",
+}
+
+
 def verify_chain_signatures(ders: List[bytes]) -> Tuple[Optional[bool], str]:
     """Verify each presented link (cert signed by the next, a self-signed one by
     itself). Returns ``(valid, note)`` -- valid is ``None`` when nothing could be
-    checked without the issuing root."""
+    checked without the issuing root; the note is one of the ``SIGNATURE_NOTE_*``
+    literals."""
     parsed = [_signed_cert(der) for der in ders]
     if any(cert is None for cert in parsed):
-        return None, "a certificate could not be parsed to verify its signature"
+        return None, SIGNATURE_NOTE_UNPARSED
     certs = [cert for cert in parsed if cert is not None]  # all present, now non-optional
 
     verdicts: List[Optional[bool]] = []
+    leaf_checked = False
     for position, cert in enumerate(certs):
-        if position + 1 < len(certs):
-            issuer = certs[position + 1]
-        elif cert.self_signed:
-            issuer = cert
+        # Its issuer is the presented certificate whose subject names it, wherever it
+        # sits: RFC 8446 4.4.2 lets the server send the chain in any order, and an extra
+        # unrelated certificate is not a broken signature.
+        if cert.self_signed:
+            issuer: Optional[_SignedCert] = cert
         else:
-            continue  # top of the presented chain, not self-signed: needs the root
+            issuer = next(
+                (other for index, other in enumerate(certs)
+                 if index != position and other.subject == cert.issuer),
+                None,
+            )
+            if issuer is None and cert.claims_self:
+                # Self-issued, naming itself as its signer, and its key does not verify it:
+                # a self-signed certificate whose signature is broken (R5-A-04 keeps this).
+                issuer = cert
+        if issuer is None:
+            continue  # its issuer was not presented: verifying it needs the root
         verdicts.append(_verify_link(cert, issuer))
+        if position == 0:
+            leaf_checked = True
 
     if not verdicts:
-        return None, "the presented chain offers no link to verify without its root"
+        return None, SIGNATURE_NOTE_NO_LINK
     if False in verdicts:
-        return False, "a certificate signature did not verify against its issuer"
+        return False, SIGNATURE_NOTE_MISMATCH
+    if not leaf_checked:
+        # Certificates that verify among themselves say nothing about the leaf, whose
+        # issuer was not presented: an unrelated extra certificate is not a "valid" chain.
+        return None, SIGNATURE_NOTE_NO_LINK
     if None in verdicts:
-        return None, "a chain signature uses an algorithm not verified here"
-    return True, "every presented certificate signature verifies"
+        return None, SIGNATURE_NOTE_UNVERIFIED_ALGORITHM
+    return True, SIGNATURE_NOTE_OK
 
 
 # --------------------------------------------------------------------------- #
 # Trust: does the presented chain build to a root we trust?
 # --------------------------------------------------------------------------- #
 
-TrustStore = Dict[bytes, _SignedCert]  # subject Name (DER) -> the trusted root
 
 #: Where common systems keep their CA bundle; the first that exists is used.
 _SYSTEM_TRUST_PATHS = [
@@ -753,16 +1061,37 @@ def system_trust_path() -> Optional[Path]:
     return None
 
 
-def load_trust_store(path: Optional[str] = None) -> TrustStore:
-    """Load trusted roots from a PEM bundle, defaulting to the system store."""
+class TrustStoreError(TranslatableError):
+    """A trust store that was named and cannot be used: a usage error, never a silent
+    "no roots" that leaves every chain unchecked."""
+
+
+def load_trust_store(path: Optional[str] = None, *, strict: bool = False) -> TrustStore:
+    """Load trusted roots from a PEM bundle, defaulting to the system store. With
+    ``strict``, a bundle that was named but does not exist, cannot be read or holds no
+    certificate this can use is :class:`TrustStoreError`; without, an empty store (which
+    the scan reports as trust not evaluated)."""
     source = Path(path) if path is not None else system_trust_path()
+    store = TrustStore()
+    store.public = path is None
     if source is None or not source.exists():
-        return {}
-    store: TrustStore = {}
-    for der in _pem_certificates(source.read_text(encoding="utf-8", errors="replace")):
-        root = _signed_cert(der)
+        if strict and path is not None:
+            raise TrustStoreError("err.trust.missing", f"no such CA bundle: {path}", path=path)
+        return store
+    try:
+        text = source.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        if strict:
+            raise TrustStoreError("err.trust.unreadable", f"cannot read {path}: {exc}",
+                                  path=path, reason=exc) from exc
+        return store
+    for der in _pem_certificates(text):
+        root = _signed_cert(der, anchor=True)
         if root is not None:
             store[root.subject] = root
+    if strict and path is not None and not store:
+        raise TrustStoreError("err.trust.no_roots",
+                              f"{path} holds no certificate to trust", path=path)
     return store
 
 
@@ -795,12 +1124,22 @@ def _path_validity(path: List[_SignedCert], now: float) -> Optional[TrustStatus]
     return None
 
 
-def _dns_within(name: str, base: str) -> bool:
+def _dns_within(name: str, base: str, excluded: bool = False) -> bool:
     """Whether a dNSName falls within a NameConstraints subtree base (RFC 5280 4.2.1.10):
     case-insensitive; an empty base matches every name; otherwise the name must equal the
     base or be a subdomain of it on a label boundary (``a.example.com`` is within
-    ``example.com`` but ``notexample.com`` is not)."""
+    ``example.com`` but ``notexample.com`` is not).
+
+    A base with a leading dot (``.example.com``) is not defined by RFC 5280 for dNSName,
+    but OpenSSL and NSS read it as "subdomains only". For a permitted subtree that is
+    the reading taken; for an excluded one the safe side is to exclude the domain and
+    its subdomains, so a constraint meant to keep ``www.victim.com`` out does."""
     name, base = name.lower().rstrip("."), base.lower().rstrip(".")
+    if base.startswith("."):
+        if excluded:
+            base = base[1:]
+        else:
+            return name.endswith(base)
     if base == "":
         return True
     return name == base or name.endswith("." + base)
@@ -867,11 +1206,13 @@ def _dir_within(name: bytes, base: bytes) -> bool:
     return name_rdns[: len(base_rdns)] == base_rdns
 
 
-def _name_within(form: int, name: bytes, base: bytes) -> bool:
+def _name_within(form: int, name: bytes, base: bytes, excluded: bool = False) -> bool:
     """Whether ``name`` falls within constraint ``base``, dispatched on the GeneralName form
     (both were collected by ``_general_name_pair``, so the form is one of the five)."""
     if form == _GENERAL_NAME_DNS:
-        return _dns_within(name.decode("ascii", "replace"), base.decode("ascii", "replace"))
+        return _dns_within(
+            name.decode("ascii", "replace"), base.decode("ascii", "replace"), excluded
+        )
     if form == _GENERAL_NAME_IP:
         return _ip_within(name, base)
     if form == _GENERAL_NAME_EMAIL:
@@ -888,7 +1229,11 @@ def _cert_within_constraints(
     permitted subtrees of its own form (if that form is constrained) and outside every
     excluded one (RFC 5280 4.2.1.10)."""
     for form, name in identities:
-        if any(_name_within(form, name, base) for kind, base in ca.excluded if kind == form):
+        if any(
+            _name_within(form, name, base, excluded=True)
+            for kind, base in ca.excluded
+            if kind == form
+        ):
             return False
         permitted = [base for kind, base in ca.permitted if kind == form]
         if permitted and not any(_name_within(form, name, base) for base in permitted):
@@ -920,15 +1265,86 @@ def _name_constraints_ok(path: List[_SignedCert], root: _SignedCert) -> bool:
     return True
 
 
+class TrustStore(Dict[bytes, _SignedCert]):
+    """Trusted roots keyed by their subject Name (DER).
+
+    ``public`` says whether they are the system's public CA store -- the one browsers
+    enforce Certificate Transparency on -- rather than an operator's own bundle.
+    """
+
+    public: bool = False
+
+
+_SERVER_AUTH = {"serverAuth", "anyExtendedKeyUsage"}
+#: How many CA certificates a path may contain: far more than any real chain, and a
+#: bound on the search over a hostile server's list.
+_MAX_PATH = 8
+
+
+def _may_issue(issuer: _SignedCert) -> bool:
+    """Whether a presented certificate may sign another in a TLS server path: it is a CA,
+    its KeyUsage (if any) allows keyCertSign, and its ExtendedKeyUsage (if any) allows
+    serverAuth -- browsers constrain a path by its intermediates' EKU, and a CA restricted
+    to clientAuth cannot vouch for a web server."""
+    return (
+        issuer.is_ca
+        and issuer.key_cert_sign is not False
+        and (not issuer.extended_key_usages or bool(_SERVER_AUTH & set(issuer.extended_key_usages)))
+    )
+
+
+def _path_status(path: List[_SignedCert], root: _SignedCert, moment: float) -> TrustStatus:
+    if (
+        not _path_length_ok(path)
+        or not _name_constraints_ok(path, root)
+        or any(cert.unhandled_critical for cert in path)
+    ):
+        return TrustStatus.UNTRUSTED
+    problem = _path_validity(path, moment)
+    return TrustStatus.TRUSTED if problem is None else problem
+
+
+def _build_paths(
+    path: List[_SignedCert], pool: Sequence[_SignedCert], store: TrustStore, moment: float
+) -> Optional[TrustStatus]:
+    """Depth-first over the presented certificates, from ``path[-1]`` up to a root of the
+    store: the best status any path reaches (TRUSTED, else a date problem, else None)."""
+    current = path[-1]
+    best: Optional[TrustStatus] = None
+    root = store.get(current.issuer)
+    if root is not None and _verify_link(current, root) is True:
+        best = _path_status(path, root, moment)
+        if best is TrustStatus.TRUSTED:
+            return best
+    if len(path) > _MAX_PATH:
+        return best
+    for candidate in pool:
+        if candidate in path or candidate.subject != current.issuer or candidate.self_signed:
+            continue
+        if not _may_issue(candidate) or _verify_link(current, candidate) is not True:
+            continue
+        found = _build_paths([*path, candidate], pool, store, moment)
+        if found is TrustStatus.TRUSTED:
+            return found
+        best = best or found
+    return best
+
+
 def evaluate_trust(
     ders: List[bytes], store: TrustStore, now: Optional[float] = None
 ) -> TrustStatus:
-    """Whether the presented chain builds to a root in ``store``.
+    """Whether the presented certificates build a path from the leaf to a root in ``store``.
 
-    A path that reaches a trusted root but contains a presented certificate outside
-    its validity period is EXPIRED or NOT_YET_VALID rather than TRUSTED -- an expired
-    intermediate fails path validation just as an expired leaf does. The store root
-    itself is a trust anchor, taken on the user's word, so its dates are not judged.
+    The path is built the way a browser builds it (RFC 8446 4.4.2): from the leaf, by
+    subject and signature, through whichever presented certificates fit, whatever order
+    they came in and ignoring any that do not belong. A path that reaches a trusted root
+    but contains a certificate outside its validity period is EXPIRED or NOT_YET_VALID
+    rather than TRUSTED. The store root itself is a trust anchor, taken on the user's
+    word, so its dates are not judged.
+
+    A self-signed leaf is trusted only when that very certificate is in the store (it is
+    its own anchor); otherwise there is no anchor and it is UNTRUSTED (RFC 5280 6.1) --
+    the same as a leaf from an unknown CA, because a client is exactly as exposed.
     """
     moment = now if now is not None else time.time()
     if not store:
@@ -937,31 +1353,29 @@ def evaluate_trust(
     if any(cert is None for cert in parsed):
         return TrustStatus.UNKNOWN
     chain = [cert for cert in parsed if cert is not None]
-    if chain[0].self_signed:
-        return TrustStatus.SELF_SIGNED
-    for position, cert in enumerate(chain):
-        root = store.get(cert.issuer)
-        if root is not None and _verify_link(cert, root) is True:
-            path = chain[: position + 1]
-            # The signature path reaches a trusted root. It must also respect every
-            # CA's pathLenConstraint and NameConstraints (structural, so untrusted)...
-            if not _path_length_ok(path) or not _name_constraints_ok(path, root):
-                return TrustStatus.UNTRUSTED
-            # ...and every walked certificate must be within its validity dates.
-            problem = _path_validity(path, moment)
+    leaf = chain[0]
+    if leaf.self_signed:
+        anchor = store.get(leaf.subject)
+        if anchor is not None and anchor.tbs == leaf.tbs:
+            problem = _path_validity([leaf], moment)
             return TrustStatus.TRUSTED if problem is None else problem
-        if position + 1 < len(chain):
-            issuer = chain[position + 1]
-            # A presented intermediate must be a CA (a non-CA signing another cert is
-            # the classic BasicConstraints bypass), must not carry a KeyUsage that
-            # withholds keyCertSign, and must actually sign the child.
-            if (
-                not issuer.is_ca
-                or issuer.key_cert_sign is False
-                or _verify_link(cert, issuer) is not True
-            ):
-                return TrustStatus.UNTRUSTED
-    return TrustStatus.UNTRUSTED  # walked the chain without reaching a trusted root
+        return TrustStatus.UNTRUSTED
+    found = _build_paths([leaf], chain[1:], store, moment)
+    return found if found is not None else TrustStatus.UNTRUSTED
+
+
+def presented_in_order(ders: List[bytes]) -> Optional[bool]:
+    """Whether each presented certificate is signed by the next one by name, and nothing
+    else was sent (RFC 5246 7.4.2 asks for exactly that order). ``None`` when a
+    certificate cannot be parsed."""
+    parsed = [_signed_cert(der) for der in ders]
+    if any(cert is None for cert in parsed):
+        return None
+    certs = [cert for cert in parsed if cert is not None]
+    for position in range(len(certs) - 1):
+        if certs[position].self_signed or certs[position].issuer != certs[position + 1].subject:
+            return False
+    return True
 
 
 def build_certificate_chain(
@@ -970,12 +1384,18 @@ def build_certificate_chain(
     """Parse the presented DERs and note what can be told without a trust store."""
     if not ders:
         return CertificateChain(error="the server presented no certificate")
+    if len(ders) > MAX_CHAIN_CERTIFICATES:
+        return CertificateChain(
+            error=f"the server presented {len(ders)} certificates, more than the "
+            f"{MAX_CHAIN_CERTIFICATES} this tool reads",
+            unparseable=True,
+        )
     certificates: List[CertificateInfo] = []
     for der in ders:
         try:
             certificates.append(parse_certificate(der))
         except CertificateError as exc:
-            return CertificateChain(error=str(exc))
+            return CertificateChain(error=str(exc), unparseable=True)
     leaf = certificates[0]  # ders was non-empty, so there is always a leaf
     if len(ders) >= 2 and leaf.sct_count:
         # Verify the embedded SCTs against the known CT logs. Needs the issuer (ders[1])
@@ -992,6 +1412,8 @@ def build_certificate_chain(
         chain.trust = TrustStatus.SELF_SIGNED if leaf.is_self_signed else TrustStatus.NOT_CHECKED
     else:
         chain.trust = evaluate_trust(ders, trust_store)
+        chain.public_trust = bool(getattr(trust_store, "public", False))
+    chain.in_order = presented_in_order(ders)
     # "Complete" is structural: the chain builds to a trusted root, even when a date
     # problem (EXPIRED / NOT_YET_VALID) keeps that path from actually validating.
     chain.complete = chain.trust in (
@@ -1001,12 +1423,49 @@ def build_certificate_chain(
     return chain
 
 
-def _ca_issuers_url(der: bytes) -> Optional[str]:
-    """The AIA caIssuers URL a certificate names for its own issuer, or ``None``."""
+def _ca_issuers_urls(der: bytes) -> List[str]:
+    """Every AIA caIssuers URL a certificate names for its own issuer, in its order."""
     try:
-        return parse_certificate(der).ca_issuers_url or None
+        return parse_certificate(der).ca_issuers_urls
     except CertificateError:
-        return None
+        return []
+
+
+def issuer_chain(ders: List[bytes], store: Optional[TrustStore]) -> List[Tuple[bytes, bytes]]:
+    """``(certificate, its issuer)`` DER pairs up the path from the leaf: each issuer is
+    the presented certificate, or the trust store's root, whose key verifies the child.
+    When no candidate verifies (a signature this does not check), the certificate the
+    server sent next stands in for the issuer, as the server presented it; the OCSP and CRL
+    answers are still authenticated against it. It stops at a self-signed certificate, at
+    one with no issuer, or after ``_MAX_PATH`` links. This is what a client asks about
+    revocation: the leaf and every intermediate, the last one included, whether or not the
+    server sent the root (R4-A/C-03)."""
+    candidates = [c for c in map(_signed_cert, ders) if c is not None]
+    if not candidates or candidates[0].der != ders[0]:
+        # A leaf the signature reader cannot follow: the chain as the server presented it.
+        return list(zip(ders, ders[1:]))
+    pairs: List[Tuple[bytes, bytes]] = []
+    child: Optional[_SignedCert] = candidates[0]
+    # A certificate already on the path ends it: two that sign each other do not loop.
+    while child is not None and not child.self_signed and len(pairs) < _MAX_PATH \
+            and child.der not in [pair[0] for pair in pairs]:
+        anchor = store.get(child.issuer) if store is not None else None
+        issuer = next(
+            (c for c in [*candidates, *filter(None, [anchor])]
+             if c.subject == child.issuer and c.der != child.der
+             and _verify_link(child, c) is True),
+            None,
+        )
+        if issuer is not None:
+            pairs.append((child.der, issuer.der))
+            child = issuer
+            continue
+        following = ders.index(child.der) + 1 if child.der in ders else len(ders)
+        if following >= len(ders):
+            break
+        pairs.append((child.der, ders[following]))
+        child = _signed_cert(ders[following])  # one that cannot be parsed ends the walk
+    return pairs
 
 
 def _issuer_already_present(child: _SignedCert, ders: List[bytes]) -> bool:
@@ -1038,13 +1497,14 @@ def complete_chain_via_aia(
     top = _signed_cert(ders[-1])
     if top is None or top.self_signed or _issuer_already_present(top, ders[:-1]):
         return ders, False
-    url = _ca_issuers_url(ders[-1])
-    if url is None:
-        return ders, False
-    fetched = fetch(url)
-    if fetched is None:
-        return ders, False
-    issuer = _signed_cert(fetched)
-    if issuer is None or issuer.subject != top.issuer or _verify_link(top, issuer) is not True:
-        return ders, False
-    return [*ders, fetched], True
+    # Every caIssuers URL, in the certificate's order, until one gives the issuer: they are
+    # alternatives, and one a client cannot fetch (ldap://) leaves the next to try.
+    for url in _ca_issuers_urls(ders[-1]):
+        fetched = fetch(url)
+        if fetched is None:
+            continue
+        issuer = _signed_cert(fetched)
+        if issuer is not None and issuer.subject == top.issuer \
+                and _verify_link(top, issuer) is True:
+            return [*ders, fetched], True
+    return ders, False

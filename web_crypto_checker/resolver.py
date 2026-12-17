@@ -13,9 +13,13 @@ servers return their own raw records, which the DNSSEC layer then judges.
 
 from __future__ import annotations
 
+import os
 import socket
 import struct
+import time
 from typing import Callable, Dict, List, Optional, Tuple
+
+from . import dnswire
 
 # A record fetcher: given an owner name and RR type, the raw DNS response, or None.
 Fetch = Callable[[str, int], Optional[bytes]]
@@ -31,14 +35,12 @@ _TYPE_NS = 2
 _TYPE_OPT = 41
 _MAX_REFERRALS = 16
 _MAX_GLUELESS_DEPTH = 4
+#: How many query timeouts one resolution may spend in all, referrals and glueless
+#: nameserver lookups included. Without a total, a delegation that keeps referring (or a
+#: path where every root hint times out) costs referrals x servers x timeout -- hours.
+RESOLVE_BUDGET = 12
 
 Query = Callable[[str, str, int, float], Optional[bytes]]
-
-
-def _encode_name(name: str) -> bytes:
-    return b"".join(
-        bytes([len(part)]) + part.encode("ascii") for part in name.split(".") if part
-    ) + b"\x00"
 
 
 def _read_name(message: bytes, offset: int) -> Tuple[List[bytes], int]:
@@ -111,41 +113,86 @@ def _referral(message: bytes, records: List[_Rec]) -> Tuple[List[str], List[str]
     return glue_ips, ns_names
 
 
+def _transaction_id() -> bytes:
+    """A fresh, unpredictable 16-bit DNS query ID (RFC 5452 4.4), to resist off-path forgery."""
+    return os.urandom(2)
+
+
 def _query(server: str, name: str, rtype: int, timeout: float) -> Optional[bytes]:
-    """One non-recursive, DNSSEC-OK, checking-disabled query to ``server``."""
-    header = b"\x2b\x2b" + struct.pack(">H", 0x0010) + struct.pack(">HHHH", 1, 0, 0, 1)
-    question = _encode_name(name) + struct.pack(">HH", rtype, 1)
-    opt = b"\x00" + struct.pack(">HHIH", _TYPE_OPT, 4096, 0x00008000, 0)
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    """One non-recursive, DNSSEC-OK, checking-disabled query to ``server``.
+
+    The servers after the root are the ones a referral named -- chosen by whoever
+    runs the domain -- so a deployment that refuses internal addresses refuses
+    them here as well (no answer, as for a server that does not reply). The reply
+    must echo the query's transaction ID and question (RFC 5452 4.3, checked by
+    ``dnswire.exchange``, which also fetches a truncated answer over TCP).
+    """
     try:
-        sock.settimeout(timeout)
-        sock.sendto(header + question + opt, (server, 53))
-        response = sock.recv(4096)
-    except OSError:
+        question = dnswire.encode_name(name) + struct.pack(">HH", rtype, 1)
+    except dnswire.DnsNameError:
         return None
-    finally:
-        sock.close()
-    return response if len(response) >= 12 and not response[2] & 0x02 else None  # not truncated
+    header = _transaction_id() + struct.pack(">H", 0x0010) + struct.pack(">HHHH", 1, 0, 0, 1)
+    opt = b"\x00" + struct.pack(">HHIH", _TYPE_OPT, 4096, 0x00008000, 0)
+    response, _error = dnswire.exchange(
+        (server, dnswire.DNS_PORT), header + question + opt, timeout, vet=True
+    )
+    # SERVFAIL, REFUSED, ...: this server could not answer, which is not a negative answer
+    # about the name. The next server is asked; none left, nothing was learnt.
+    return response if response is None or dnswire.rcode_error(response) is None else None
+
+
+#: Servers that let a query run out its whole timeout, and until when they are asked
+#: last. A root hint that is unreachable from here (blackholed, or routed into a network
+#: that drops it) otherwise costs one full timeout in every resolution of the scan, and a
+#: DANE check makes dozens of them.
+_UNRESPONSIVE: Dict[str, float] = {}
+UNRESPONSIVE_FOR = 300.0
+
+
+def forget_unresponsive() -> None:
+    """Ask every server first again (a test's reset; a new process starts clean anyway)."""
+    _UNRESPONSIVE.clear()
+
+
+def _in_order(servers: List[str]) -> List[str]:
+    now = time.monotonic()
+    quiet = {server for server, until in list(_UNRESPONSIVE.items()) if until > now}
+    return [s for s in servers if s not in quiet] + [s for s in servers if s in quiet]
 
 
 def _first_response(servers: List[str], name: str, rtype: int, timeout: float,
-                    query: Query) -> Optional[bytes]:
-    for server in servers:
-        response = query(server, name, rtype, timeout)
+                    query: Query, deadline: float) -> Optional[bytes]:
+    for server in _in_order(servers):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None  # the resolution's budget is spent
+        wait = min(timeout, left)
+        asked = time.monotonic()
+        response = query(server, name, rtype, wait)
         if response is not None:
+            _UNRESPONSIVE.pop(server, None)
             return response
+        if time.monotonic() - asked >= wait * 0.9:
+            # It said nothing for the whole wait: ask the others first for a while.
+            _UNRESPONSIVE[server] = time.monotonic() + UNRESPONSIVE_FOR
     return None
 
 
 def resolve(
-    name: str, rtype: int, timeout: float, query: Query = _query, _depth: int = 0
+    name: str, rtype: int, timeout: float, query: Query = _query, _depth: int = 0,
+    _deadline: Optional[float] = None,
 ) -> Optional[bytes]:
     """Resolve ``name``/``rtype`` iteratively from the root, returning the authoritative
     response (whatever it is -- an answer or an authenticated negative), or ``None`` if the
-    delegation cannot be followed."""
+    delegation cannot be followed or the resolution ran out of its budget
+    (``RESOLVE_BUDGET`` query timeouts, glueless nameserver lookups included)."""
+    deadline = (
+        _deadline if _deadline is not None
+        else time.monotonic() + max(timeout, 0.1) * RESOLVE_BUDGET
+    )
     servers = ROOT_HINTS
     for _ in range(_MAX_REFERRALS):
-        response = _first_response(servers, name, rtype, timeout, query)
+        response = _first_response(servers, name, rtype, timeout, query, deadline)
         if response is None:
             return None
         try:
@@ -162,7 +209,7 @@ def resolve(
             servers = glue_ips
             continue
         if ns_names and _depth < _MAX_GLUELESS_DEPTH:
-            address = _resolve_nameserver(ns_names[0], timeout, query, _depth)
+            address = _resolve_nameserver(ns_names[0], timeout, query, _depth, deadline)
             if address is None:
                 return response  # cannot find the nameserver's address: give up here
             servers = [address]
@@ -172,10 +219,11 @@ def resolve(
 
 
 def _resolve_nameserver(
-    name: str, timeout: float, query: Query, depth: int
+    name: str, timeout: float, query: Query, depth: int, deadline: float
 ) -> Optional[str]:
-    """The IPv4 address of a nameserver that a referral named without glue."""
-    response = resolve(name, _TYPE_A, timeout, query, depth + 1)
+    """The IPv4 address of a nameserver that a referral named without glue, from the
+    same budget as the resolution that needs it."""
+    response = resolve(name, _TYPE_A, timeout, query, depth + 1, deadline)
     if response is None:
         return None
     for record in _parse(response):

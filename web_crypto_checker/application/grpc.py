@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Optional
 
 from ..models import GrpcInfo, Target
+from ..targets import wire_host, wire_path
 from ..tls.tls12 import exchange_over_tls12
 from ..tls.tls13 import exchange_over_tls13
 from . import hpack
@@ -36,14 +37,14 @@ def _frame(frame_type: int, flags: int, stream: int, payload: bytes) -> bytes:
     return prefix + stream.to_bytes(4, "big") + payload
 
 
-def _request(host: str, path: str) -> bytes:
+def _request(host: str, path: str, port: Optional[int] = None) -> bytes:
     """The client bytes for one gRPC call on stream 1: preface, SETTINGS, HEADERS, DATA."""
     block = hpack.encode(
         [
             (":method", "POST"),
             (":scheme", "https"),
-            (":path", path),
-            (":authority", host),
+            (":path", wire_path(path)),
+            (":authority", wire_host(host, port)),
             ("content-type", "application/grpc"),
             ("te", "trailers"),
         ]
@@ -56,20 +57,35 @@ def _request(host: str, path: str) -> bytes:
     )
 
 
+#: SETTINGS_MAX_FRAME_SIZE as this client advertises it (it sends none, so the
+#: initial 16384 holds): a larger frame is a FRAME_SIZE_ERROR (RFC 9113 4.2) and is
+#: never decoded.
+MAX_FRAME_SIZE = 16384
+
+
 def _response_headers(buffer: bytes) -> Optional[bytes]:
     """The HPACK block of the first HEADERS frame in ``buffer``, or None."""
     position = 0
     while position + 9 <= len(buffer):
         length = int.from_bytes(buffer[position : position + 3], "big")
-        if position + 9 + length > len(buffer):
+        if length > MAX_FRAME_SIZE or position + 9 + length > len(buffer):
             return None
         frame_type, flags = buffer[position + 3], buffer[position + 4]
         if frame_type == _FRAME_HEADERS:
             block = buffer[position + 9 : position + 9 + length]
+            # RFC 9113 6.2 field order: Pad Length (if PADDED) FIRST, then the priority fields
+            # (if PRIORITY), then the field block fragment, then the padding at the very end.
+            pad_length = 0
+            if flags & _FLAG_PADDED:
+                if not block:
+                    return None  # PADDED set but not even the pad-length octet is present
+                pad_length, block = block[0], block[1:]
             if flags & _FLAG_PRIORITY:
                 block = block[5:]  # stream dependency (4) + weight (1)
-            if flags & _FLAG_PADDED:
-                block = block[1 : len(block) - block[0]]
+            if pad_length:
+                if pad_length > len(block):
+                    return None  # the padding claims more than the fragment holds: malformed
+                block = block[: len(block) - pad_length]
             return block
         position += 9 + length
     return None
@@ -80,6 +96,8 @@ def _response_ready(buffer: bytes) -> bool:
     position = 0
     while position + 9 <= len(buffer):
         length = int.from_bytes(buffer[position : position + 3], "big")
+        if length > MAX_FRAME_SIZE:
+            return True  # a FRAME_SIZE_ERROR: nothing more worth reading
         if position + 9 + length > len(buffer):
             return False
         if buffer[position + 3] in (_FRAME_HEADERS, _FRAME_RST_STREAM, _FRAME_GOAWAY):
@@ -104,8 +122,8 @@ def check_grpc(
     host = target.effective_sni or target.host
     exchange = exchange_over_tls13 if supports_tls13 else exchange_over_tls12
     alpn, response, error = exchange(
-        address, target.port, _request(host, _PROBE_PATH), target.effective_sni, timeout,
-        ["h2"], _response_ready,
+        address, target.port, _request(host, _PROBE_PATH, target.port), target.effective_sni,
+        timeout, ["h2"], _response_ready,
     )
     if error is not None:
         return GrpcInfo(error=error)

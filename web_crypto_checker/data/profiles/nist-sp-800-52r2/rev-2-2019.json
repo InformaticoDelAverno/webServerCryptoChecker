@@ -2,13 +2,17 @@
   "name": "NIST SP 800-52 Rev. 2",
   "authority": "NIST",
   "kind": "algorithm-strength",
-  "edition": "Rev. 2, August 2019",
+  "edition": "Rev. 2 (2019-08)",
   "reference": "NIST SP 800-52 Rev. 2, Guidelines for the Selection, Configuration, and Use of TLS Implementations: §3.1 (protocol versions), §3.2/§3.2.1 (server certificates), §3.3.1 (cipher suites), §3.3.2.1 / p.19 (at least 112 bits of security).",
   "url": "https://doi.org/10.6028/NIST.SP.800-52r2",
   "summary": "US federal guideline: TLS 1.2 or 1.3 only, cipher suites of NIST-approved algorithms, at least 112-bit security, RSA keys of at least 2048 bits.",
-  "notes": "§3.1: 'These servers ... shall not use TLS 1.0, SSL 3.0, or SSL 2.0'; TLS 1.1 rests on the government-only 'should not be configured to use TLS 1.1' (the stricter of the two audiences), so tls1_1 is disallowed on a SHOULD, not a SHALL -- FLAG. SSL 2.0 is handled by the separate DROWN probe, not the version list. Cipher tags: §3.3.1 'The server shall be configured to only use cipher suites that are composed entirely of NIST-approved algorithms' and 'Cipher suites that do not appear in this section ... shall not be used' -- RC4, single/Triple DES, export, NULL, anonymous and MD5 are none of the approved suites in §3.3.1.1-§3.3.1.2 (which are AES-GCM/CCM/CBC only). CBC and HMAC-SHA-1 MAC suites are NOT disallowed: §3.3.1.1.1/.2 list AES-CBC suites and footnote 21 permits SHA-1 MAC for TLS 1.0/1.1. minimum_security_strength 112: p.19 'All server ... certificates shall contain public keys that offer at least 112 bits of security ... All symmetric algorithms used to protect the TLS data shall use keys that offer at least 112 bits of security.' certificate: §3.2 'shall be configured with an RSA signature certificate or an ECDSA signature certificate ... either curve P-256 or curve P-384 should be used'; §3.2.1 profile table gives '2048-bit RSA key modulus'. disallow_sha1: certificate signatures must offer 112-bit security and SHA-1 signature generation is disallowed (§3.3.1 refers to SP 800-131A), the narrow TLS-internal CertificateVerify exception aside.",
+  "summaries": {"es": "Guía federal estadounidense: solo TLS 1.2 o 1.3, suites de algoritmos aprobados por el NIST, al menos 112 bits de seguridad, claves RSA de al menos 2048 bits."},
+  "references": {"es": "NIST SP 800-52 Rev. 2, Guidelines for the Selection, Configuration, and Use of TLS Implementations: §3.1 (versiones de protocolo), §3.2/§3.2.1 (certificados de servidor), §3.3.1 (suites de cifrado), §3.3.2.1 / p. 19 (al menos 112 bits de seguridad)."},
+  "notes": "§3.1: 'These servers ... shall not use TLS 1.0, SSL 3.0, or SSL 2.0'; TLS 1.1 rests on the government-only 'should not be configured to use TLS 1.1' (the stricter of the two audiences), so tls1_1 is disallowed on a SHOULD, not a SHALL -- FLAG. SSL 2.0 is in the disallow list too (§3.1, PDF p. 17: 'servers shall not allow the use of SSL 2.0 or SSL 3.0'); the SSL 2.0 probe feeds it. Cipher tags: §3.3.1 'The server shall be configured to only use cipher suites that are composed entirely of NIST-approved algorithms' and 'Cipher suites that do not appear in this section ... shall not be used' -- RC4, single/Triple DES, export, NULL, anonymous and MD5 are none of the approved suites in §3.3.1.1-§3.3.1.2 (which are AES-GCM/CCM/CBC only). CBC and HMAC-SHA-1 MAC suites are NOT disallowed: §3.3.1.1.1/.2 list AES-CBC suites and footnote 21 permits SHA-1 MAC for TLS 1.0/1.1. minimum_security_strength 112: p.19 'All server ... certificates shall contain public keys that offer at least 112 bits of security ... All symmetric algorithms used to protect the TLS data shall use keys that offer at least 112 bits of security.' certificate: §3.2 'shall be configured with an RSA signature certificate or an ECDSA signature certificate ... either curve P-256 or curve P-384 should be used'; §3.2.1 profile table gives '2048-bit RSA key modulus'. disallow_sha1: certificate signatures must offer 112-bit security and SHA-1 signature generation is disallowed (§3.3.1 refers to SP 800-131A), the narrow TLS-internal CertificateVerify exception aside. certificate.require_valid: §3.2 (PDF p. 18) 'TLS servers shall be configured with certificates issued by a CA'; a certificate the path validation rejects (untrusted, expired, wrong name, revoked, wrong key usage) is not one. The key and signature rules apply to every certificate in the path: §3.3.2 (PDF p. 30) 'All server and client certificates and certificates in their certification paths shall be signed using key pairs that offer at least 112 bits of security'. dh.min_bits 2048: §3.3.1 (PDF p. 24) 'each ephemeral key-pair ... shall have at least 112 bits of security' (FFC 2048 = 112 bits, SP 800-57 Table 2). compression.forbid: §3.7 (PDF p. 41) 'the null compression method shall be enabled, and all other compression methods shall be disabled'. renegotiation.require_secure: §3.4.1.1 (PDF p. 31) 'Server implementations shall perform initial and subsequent renegotiations in accordance with RFC 5746'. cipher_suites.allow: §3.3.1 (PDF p. 24) 'Cipher suites that do not appear in this section, Appendix C, or Appendix D shall not be used' -- the 60 suites of §3.3.1.1-§3.3.1.2 and the 24 pre-shared-key suites of Appendix C, as an allowlist (so ChaCha20-Poly1305, not a NIST-approved algorithm, is not authorised). The ten RSA key-transport suites of Appendix D are left out: D.1 (PDF p. 60) allows them only 'while a new traffic inspection strategy is being developed' and defers to SP 800-131A for the timeline, whose Table 5 disallows PKCS#1 v1.5 key transport after 2023 (FLAG: the transition this document names, applied at today's date). The cipher_tags rule stays, for the reason it gives. certificate.required_key_types [rsa, ecdsa]: §3.2 (PDF p. 18) 'At a minimum, TLS servers conforming to this specification shall be configured with an RSA signature certificate or an ECDSA signature certificate' -- a DSA or EdDSA certificate passes only next to one of those. vulnerabilities.forbid [critical, high]: §3.8 (PDF p. 41) 'The server and associated platform shall be kept up-to-date in terms of security patches': a confirmed critical or high vulnerability (Heartbleed, CCS injection, ROBOT, insecure renegotiation) is a missing security patch.",
+  "translated_notes": {"es": "§3.1: “These servers ... shall not use TLS 1.0, SSL 3.0, or SSL 2.0”; TLS 1.1 descansa en el “should not be configured to use TLS 1.1”, solo para la Administración (la más estricta de las dos audiencias), así que tls1_1 se prohíbe por un SHOULD, no por un SHALL: SALVEDAD. SSL 2.0 también está en la lista negra (§3.1, p. 17 del PDF: “servers shall not allow the use of SSL 2.0 or SSL 3.0”); la alimenta la sonda de SSL 2.0. Etiquetas de suite: §3.3.1, “The server shall be configured to only use cipher suites that are composed entirely of NIST-approved algorithms” y “Cipher suites that do not appear in this section ... shall not be used”: RC4, DES simple y triple, las suites de exportación, NULL, las anónimas y MD5 no son ninguna de las suites aprobadas en §3.3.1.1-§3.3.1.2 (que son solo AES-GCM/CCM/CBC). Las suites CBC y las de MAC HMAC-SHA-1 NO se prohíben: §3.3.1.1.1/.2 listan suites AES-CBC y la nota al pie 21 permite el MAC SHA-1 en TLS 1.0/1.1. minimum_security_strength 112: p. 19, “All server ... certificates shall contain public keys that offer at least 112 bits of security ... All symmetric algorithms used to protect the TLS data shall use keys that offer at least 112 bits of security.” Certificado: §3.2, “shall be configured with an RSA signature certificate or an ECDSA signature certificate ... either curve P-256 or curve P-384 should be used”; la tabla del perfil del §3.2.1 da “2048-bit RSA key modulus”. disallow_sha1: las firmas de certificado tienen que ofrecer 112 bits de seguridad y generar firmas SHA-1 está prohibido (§3.3.1 remite a SP 800-131A), salvo la estrecha excepción interna de TLS de CertificateVerify. certificate.require_valid: §3.2 (p. 18 del PDF), “TLS servers shall be configured with certificates issued by a CA”; un certificado que la validación de la ruta rechaza (sin confianza, caducado, para otro nombre, revocado o con un uso de clave equivocado) no lo es. Las reglas de clave y de firma se aplican a cada certificado de la ruta: §3.3.2 (p. 30 del PDF), “All server and client certificates and certificates in their certification paths shall be signed using key pairs that offer at least 112 bits of security”. dh.min_bits 2048: §3.3.1 (p. 24 del PDF), “each ephemeral key-pair ... shall have at least 112 bits of security” (FFC 2048 = 112 bits, tabla 2 de SP 800-57). compression.forbid: §3.7 (p. 41 del PDF), “the null compression method shall be enabled, and all other compression methods shall be disabled”. renegotiation.require_secure: §3.4.1.1 (p. 31 del PDF), “Server implementations shall perform initial and subsequent renegotiations in accordance with RFC 5746”. cipher_suites.allow: §3.3.1 (p. 24 del PDF), “Cipher suites that do not appear in this section, Appendix C, or Appendix D shall not be used”: las 60 suites de §3.3.1.1-§3.3.1.2 y las 24 suites de clave precompartida del apéndice C, como lista blanca (así que ChaCha20-Poly1305, que no es un algoritmo aprobado por el NIST, no está autorizado). Las diez suites de transporte de clave RSA del apéndice D se dejan fuera: D.1 (p. 60 del PDF) solo las permite “while a new traffic inspection strategy is being developed” y remite a SP 800-131A para el calendario, cuya tabla 5 prohíbe el transporte de clave con PKCS#1 v1.5 desde 2023 (SALVEDAD: la transición que nombra este documento, aplicada a la fecha de hoy). La regla de cipher_tags se mantiene, por el motivo que da. certificate.required_key_types [rsa, ecdsa]: §3.2 (p. 18 del PDF), “At a minimum, TLS servers conforming to this specification shall be configured with an RSA signature certificate or an ECDSA signature certificate”: un certificado DSA o EdDSA solo cumple junto a uno de ellos. vulnerabilities.forbid (crítica y alta): §3.8 (p. 41 del PDF), “The server and associated platform shall be kept up-to-date in terms of security patches”: una vulnerabilidad crítica o alta confirmada (Heartbleed, inyección de CCS, ROBOT, renegociación insegura) es un parche de seguridad que falta."},
   "protocols": {
     "disallow": [
+      "ssl2",
       "ssl3",
       "tls1_0",
       "tls1_1"
@@ -28,7 +32,115 @@
   "certificate": {
     "min_rsa_bits": 2048,
     "min_ec_bits": 256,
-    "disallow_sha1": true
+    "disallow_sha1": true,
+    "require_valid": true,
+    "required_key_types": [
+      "rsa",
+      "ecdsa"
+    ]
   },
-  "minimum_security_strength": 112
+  "minimum_security_strength": 112,
+  "dh": {
+    "min_bits": 2048
+  },
+  "compression": {
+    "forbid": true
+  },
+  "renegotiation": {
+    "require_secure": true
+  },
+  "vulnerabilities": {
+    "forbid": [
+      "critical",
+      "high"
+    ]
+  },
+  "cipher_suites": {
+    "allow": [
+      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_CCM",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_CCM",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA",
+      "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_DHE_RSA_WITH_AES_128_CCM",
+      "TLS_DHE_RSA_WITH_AES_256_CCM",
+      "TLS_DHE_RSA_WITH_AES_128_CCM_8",
+      "TLS_DHE_RSA_WITH_AES_256_CCM_8",
+      "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
+      "TLS_DHE_RSA_WITH_AES_128_CBC_SHA256",
+      "TLS_DHE_RSA_WITH_AES_256_CBC_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA",
+      "TLS_DHE_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_DHE_RSA_WITH_AES_256_CBC_SHA",
+      "TLS_DHE_DSS_WITH_AES_128_GCM_SHA256",
+      "TLS_DHE_DSS_WITH_AES_256_GCM_SHA384",
+      "TLS_DHE_DSS_WITH_AES_128_CBC_SHA256",
+      "TLS_DHE_DSS_WITH_AES_256_CBC_SHA256",
+      "TLS_DHE_DSS_WITH_AES_128_CBC_SHA",
+      "TLS_DHE_DSS_WITH_AES_256_CBC_SHA",
+      "TLS_DH_DSS_WITH_AES_128_GCM_SHA256",
+      "TLS_DH_DSS_WITH_AES_256_GCM_SHA384",
+      "TLS_DH_DSS_WITH_AES_128_CBC_SHA256",
+      "TLS_DH_DSS_WITH_AES_256_CBC_SHA256",
+      "TLS_DH_DSS_WITH_AES_128_CBC_SHA",
+      "TLS_DH_DSS_WITH_AES_256_CBC_SHA",
+      "TLS_DH_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_DH_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_DH_RSA_WITH_AES_128_CBC_SHA256",
+      "TLS_DH_RSA_WITH_AES_256_CBC_SHA256",
+      "TLS_DH_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_DH_RSA_WITH_AES_256_CBC_SHA",
+      "TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDH_ECDSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDH_ECDSA_WITH_AES_128_CBC_SHA256",
+      "TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA384",
+      "TLS_ECDH_ECDSA_WITH_AES_128_CBC_SHA",
+      "TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA",
+      "TLS_ECDH_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDH_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDH_RSA_WITH_AES_128_CBC_SHA256",
+      "TLS_ECDH_RSA_WITH_AES_256_CBC_SHA384",
+      "TLS_ECDH_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_ECDH_RSA_WITH_AES_256_CBC_SHA",
+      "TLS_AES_128_GCM_SHA256",
+      "TLS_AES_256_GCM_SHA384",
+      "TLS_AES_128_CCM_SHA256",
+      "TLS_AES_128_CCM_8_SHA256",
+      "TLS_DHE_PSK_WITH_AES_128_GCM_SHA256",
+      "TLS_DHE_PSK_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256",
+      "TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384",
+      "TLS_DHE_PSK_WITH_AES_128_CCM",
+      "TLS_DHE_PSK_WITH_AES_256_CCM",
+      "TLS_PSK_DHE_WITH_AES_128_CCM_8",
+      "TLS_PSK_DHE_WITH_AES_256_CCM_8",
+      "TLS_DHE_PSK_WITH_AES_128_CBC_SHA256",
+      "TLS_DHE_PSK_WITH_AES_256_CBC_SHA384",
+      "TLS_PSK_WITH_AES_128_GCM_SHA256",
+      "TLS_PSK_WITH_AES_256_GCM_SHA384",
+      "TLS_PSK_WITH_AES_128_CCM",
+      "TLS_PSK_WITH_AES_256_CCM",
+      "TLS_PSK_WITH_AES_128_CCM_8",
+      "TLS_PSK_WITH_AES_256_CCM_8",
+      "TLS_PSK_WITH_AES_128_CBC_SHA256",
+      "TLS_PSK_WITH_AES_256_CBC_SHA384",
+      "TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA",
+      "TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA",
+      "TLS_DHE_PSK_WITH_AES_128_CBC_SHA",
+      "TLS_DHE_PSK_WITH_AES_256_CBC_SHA",
+      "TLS_PSK_WITH_AES_128_CBC_SHA",
+      "TLS_PSK_WITH_AES_256_CBC_SHA"
+    ]
+  }
 }

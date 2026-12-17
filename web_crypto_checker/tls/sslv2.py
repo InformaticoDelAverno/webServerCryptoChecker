@@ -19,6 +19,7 @@ import socket
 from dataclasses import dataclass
 from typing import List, Optional
 
+from .. import netio
 from .probe import DEFAULT_TIMEOUT, Connect
 
 _SSL2_CLIENT_HELLO = 0x01
@@ -96,7 +97,7 @@ def probe_sslv2(
     server answering with an SSLv2 SERVER-HELLO means it is supported (and DROWN-exposed);
     an export cipher in that SERVER-HELLO makes the attack practical. ``connect`` opens the
     connection (direct, or a STARTTLS upgrade)."""
-    opener: Connect = connect if connect is not None else socket.create_connection
+    opener: Connect = connect if connect is not None else netio.connect
     try:
         sock = opener((host, port), timeout)
     except OSError as exc:

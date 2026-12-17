@@ -41,7 +41,7 @@ Source = "https://github.com/CHANGEME/webServerCryptoChecker"
 web-crypto-checker = "web_crypto_checker.cli:main"
 # The MCP server (same scan, driven by an LLM over stdio). Installing the package
 # leaves this command on the PATH, so an MCP client config is just its name --
-# the machine-facing sibling of `web-crypto-checker`. `python -m
+# the machine-facing counterpart of `web-crypto-checker`. `python -m
 # web_crypto_checker.mcp` is the equivalent when running from the repository.
 web-crypto-checker-mcp = "web_crypto_checker.mcp.server:main"
 

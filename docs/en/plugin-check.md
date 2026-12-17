@@ -40,7 +40,7 @@ that negotiated nothing gives empty lists, not an error.
 |---|---|
 | `server.offered_ciphers` | The names of every suite the server accepts, e.g. `"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"`. |
 | `server.offers_cipher(name)` | Whether it offers that specific suite. |
-| `server.cipher_tags(name)` | The **shape-tags** of a suite, read mechanically from its name: `cbc`, `aead`, `rc4`, `3des`, `des`, `md5`, `sha1`, `null`, `anon`, `export`, and `pfs` or `no-forward-secrecy`. Reasoning by tag instead of by name keeps your plugin working when a suite that does not exist today shows up. |
+| `server.cipher_tags(name)` | The **shape-tags** of a suite, read mechanically from its name: `cbc`, `aead`, `rc4`, `3des`, `des`, `md5`, `sha1`, `idea`, `null`, `anon`, `export`, `ccm8`, `static-dh`, `block-64`, `rsa-kx`, and `pfs` or `no-forward-secrecy`. Reasoning by tag instead of by name keeps your plugin working when a suite that does not exist today shows up. |
 
 > Unlike the algorithm policy, `cipher_tags` consults no table: it derives them
 > from the standardised name, which is structured on purpose. An uncatalogued
@@ -83,6 +83,13 @@ and `leaf.days_until_expiry(now)`, all taking the moment as Unix time.
 `server.caa_records` is the list of the domain's CAA records; each has `flags`,
 `tag` (`"issue"`, `"issuewild"`, `"iodef"`…) and `value`. An empty list means
 the domain publishes no CAA.
+
+### The report's language
+
+`server.t(key, **args)` is the report's translator. If you write the evidence
+with catalogue keys (`server.t("plg.my_plugin.detail", n=3)`), it comes out in
+the language the scan asked for; an unknown key comes back as itself, so you can
+keep writing plain literals instead.
 
 ### The assessments
 

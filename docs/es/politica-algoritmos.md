@@ -24,10 +24,10 @@ Se definen en la clave `categories`. Cada una tiene una etiqueta y una
 |---|---|---|
 | `recommended` | 100 | Moderno, sin debilidad práctica conocida. |
 | `acceptable` | 80 | Sirve, pero hay algo mejor. |
+| `unknown` | 40 | La política no lo reconoce. **Puntúa como `weak` a propósito.** |
 | `weak` | 40 | Debilidad conocida; hay que quitarlo. |
 | `insecure` | 0 | Roto. Nada debería ofrecerlo. |
 | `informational` | *(sin puntos)* | Se informa, no puntúa. Para lo que no es bueno ni malo. |
-| `unknown` | *(sin puntos)* | La política no lo conoce. **No puntúa a propósito.** |
 
 ```json
 "categories": {
@@ -35,11 +35,15 @@ Se definen en la clave `categories`. Cada una tiene una etiqueta y una
 }
 ```
 
-> **`unknown` no penaliza, y es deliberado.** Un `score` a `null` significa «no
-> puntúa». Los servidores ofrecen nombres que nadie ha catalogado todo el tiempo:
-> una suite con un código hexadecimal que la tabla no conoce, un grupo nuevo, una
-> firma experimental. Bajar la nota por algo que la política no reconoce castiga a
-> quien usa algo nuevo y bueno igual que a quien usa algo raro y malo.
+> **Nada desconocido puntúa como bueno, y es deliberado.** Los servidores
+> ofrecen nombres que nadie ha catalogado: una suite con un código hexadecimal que
+> la herramienta no sabe nombrar (sale como `UNKNOWN-0x....`), un grupo o una firma
+> que no están en las listas, una curva, un tipo de clave o un OID de firma del
+> certificado desconocidos. Nadie puede responder de lo que nadie ha nombrado, así
+> que `unknown` vale lo mismo que `weak`, se ordena entre `acceptable` y `weak`, da
+> el veredicto `weak` y sale con el hallazgo `ALGORITHM-UNRECOGNISED` para que
+> alguien lo mire. A diferencia de `weak`, no activa el tope `any_weak_offered`.
+> Un `score` a `null` (como el de `informational`) significa «no puntúa».
 
 ---
 
@@ -49,23 +53,26 @@ La regla que gobierna todo el fichero es una sola:
 [`worst_category`](../../web_crypto_checker/policy.py). De todo lo que un servidor
 ofrece en una clase, **la que cuenta es la peor categoría con puntos**. Da igual
 que ofrezca diez suites impecables: si la undécima es `insecure`, esa es la que
-un atacante consigue negociar, y esa es la que puntúa. `informational` y
-`unknown` no entran en la cuenta.
+un atacante consigue negociar, y esa es la que puntúa. `informational` no entra
+en la cuenta; `unknown` sí, entre `acceptable` y `weak`.
 
 ---
 
 ## Las cinco clases y su peso
 
-La nota es una media ponderada de cinco clases, con los pesos de
-`scoring.class_weights`:
+La política clasifica cinco clases y declara un peso para cada una en
+`scoring.class_weights`, y la nota es una media ponderada de las cinco. Los
+grupos y las firmas **solo restan**: una de esas clases en la que todo es
+`recommended` no entra en la media (detalle en
+[`como-se-calcula-la-nota.md`](como-se-calcula-la-nota.md)):
 
 | Clase | Clave JSON | Peso | Cómo se clasifica |
 |---|---|---|---|
 | Protocolo | `protocols` | 3 | Lista `id → categoría`. |
 | Suite de cifrado | `cipher_tag_categories` | 3 | **Por etiquetas** derivadas del nombre. |
 | Certificado | *(en código)* | 3 | Clave + firma del certificado. |
-| Grupo | `groups` | 2 | Lista `nombre → categoría`. |
-| Firma | `signatures` | 1 | Lista `nombre → categoría`. |
+| Grupo | `groups` | 2 *(solo resta)* | Lista `nombre → categoría` para los grupos con nombre; el DHE de TLS 1.2 entra como `DHE <bits>-bit`, por su primo (en código). |
+| Firma | `signatures` | 1 *(solo resta)* | Lista `nombre → categoría`: los esquemas de TLS 1.3 y el que elige un servidor TLS 1.2 ante la lista de un cliente actual. |
 
 Cuatro de las cinco se editan en `algorithms.json`; el **certificado** se evalúa
 en el código ([`assessment.py`](../../web_crypto_checker/assessment.py),
@@ -103,10 +110,18 @@ Las firmas son iguales (`ed25519` recomendada, `rsa_pkcs1_sha256` aceptable,
 `rsa_pkcs1_sha1` insegura). Los identificadores son los códigos estandarizados
 que la herramienta observa en el cable —los mismos de
 [`tls/constants.py`](../../web_crypto_checker/tls/constants.py)—, no nombres
-inventados. Un nombre que la lista no menciona cae en `unknown`, que no penaliza:
-por eso los híbridos post-cuánticos (`X25519MLKEM768`, `SecP256r1MLKEM768`,
-`X25519Kyber768Draft00`) están en la lista de grupos como `recommended`, para que
-ofrecerlos cuente a favor y no como algo desconocido.
+inventados. Un nombre que la lista no menciona cae en `unknown`, que puntúa como
+`weak`: por eso los híbridos post-cuánticos (`X25519MLKEM768`,
+`SecP256r1MLKEM768`, `X25519Kyber768Draft00`) están en la lista de grupos como
+`recommended`, para que ofrecerlos no cuente como algo desconocido.
+
+El grupo DH de una suite DHE de TLS 1.2 no tiene nombre en el cable: se juzga por
+el tamaño de su primo, con los mismos umbrales que un módulo RSA (NIST SP 800-57
+Part 1 Rev. 5, Tabla 2): < 2048 bits `insecure` (por debajo de los 112 bits que
+exige NIST SP 800-131A Rev. 2, que lo prohíbe para el acuerdo de claves; por
+debajo de 1024, además, al alcance de Logjam), de 2048 a 3071 `acceptable` y
+≥ 3072 `recommended`. Ese umbral está en el código
+([`finite_field_category`](../../web_crypto_checker/assessment.py)).
 
 ---
 
@@ -126,16 +141,17 @@ categoría.
 "cipher_tag_categories": {
   "null": "insecure",  "anon": "insecure", "export": "insecure",
   "rc4": "insecure",   "des": "insecure",  "md5": "insecure",
-  "3des": "weak",      "sha1": "weak",
+  "3des": "weak",      "idea": "weak",    "sha1": "weak",
   "cbc": "acceptable", "no-forward-secrecy": "acceptable",
+  "ccm8": "acceptable",
   "aead": "recommended"
 }
 ```
 
 La categoría de la suite es la **peor** de las categorías de sus etiquetas
 (`worst_category` otra vez). Una suite AEAD con ECDHE lleva `aead` y `pfs` y sale
-`recommended`; una suite RC4 lleva `rc4` y sale `insecure` aunque también sea
-`pfs`.
+`recommended`; una suite CCM_8 lleva además `ccm8` y sale `acceptable`; una
+suite RC4 lleva `rc4` y sale `insecure` aunque también sea `pfs`.
 
 ### Las etiquetas que existen
 
@@ -149,16 +165,23 @@ La categoría de la suite es la **peor** de las categorías de sus etiquetas
 | `rc4` | contiene `RC4` | insegura |
 | `des` | es DES simple (`DES_CBC`/`WITH_DES`) | insegura |
 | `md5` | contiene `MD5` | insegura |
+| `idea` | contiene `IDEA` (bloque de 64 bits) | débil |
 | `3des` | contiene `3DES` | débil |
 | `sha1` | acaba en `_SHA` (HMAC-SHA1, no TLS 1.3) | débil |
 | `cbc` | contiene `CBC` | aceptable |
 | `no-forward-secrecy` | no es DHE/EDH ni TLS 1.3 | aceptable |
+| `ccm8` | contiene `CCM_8` (etiqueta de autenticación de 8 bytes: RFC 8447 §8 no la marca «Recommended» y NIST SP 800-52r2 §3.3.1.1 dice «Prefer CCM over CCM_8») | aceptable |
 | `aead` | es GCM, CCM, POLY1305 o TLS 1.3 | recomendada |
 | `pfs` | es DHE/EDH o TLS 1.3 | *(no mapeada: informativa)* |
+| `static-dh` | es DH estático (`DH_RSA`, `DH_DSS`): el mismo secreto DH en todas las conexiones, la condición previa de Raccoon | *(no mapeada: informativa; puntúa por `no-forward-secrecy`)* |
+| `block-64` | es un cifrado de bloque de 64 bits (`3DES`, `DES`, `IDEA`, `RC2`, GOST 28147-89, Magma), la condición de Sweet32 | *(no mapeada: informativa; cada cifrado puntúa por su propia etiqueta; la usa la detección de `SWEET32`)* |
+| `rsa-kx` | es transporte de clave RSA (`TLS_RSA_WITH_*`, `TLS_RSA_EXPORT*`, `TLS_RSA_PSK_*`): el cliente cifra el secreto con PKCS#1 v1.5, prohibido por SP 800-131A desde 2024 | *(no mapeada: informativa; puntúa por `no-forward-secrecy`; la usa el perfil de SP 800-131A)* |
 
-Solo las etiquetas que aparecen en `cipher_tag_categories` puntúan; `pfs` no está
-mapeada, así que no puntúa (aporta forward secrecy, pero la nota la fija el peor
-rasgo). Una etiqueta no listada se ignora sin error.
+Solo las etiquetas que aparecen en `cipher_tag_categories` puntúan; `pfs`,
+`static-dh`, `block-64` y `rsa-kx` no están mapeadas, así que no puntúan (`pfs` aporta forward secrecy,
+pero la nota la fija el peor rasgo; `static-dh` la usa la detección de `RACCOON`). Una etiqueta no listada se ignora sin error. Una suite que la herramienta
+no sabe nombrar (`UNKNOWN-0x....`) no tiene forma que leer: es `unknown`, nunca
+`acceptable` por no llevar `DHE` en un nombre que no tiene.
 
 > **Por qué las etiquetas se derivan del nombre y no se escriben una a una.** Los
 > nombres de las suites TLS están estructurados a propósito: `WITH_3DES`,
@@ -175,7 +198,10 @@ rasgo). Una etiqueta no listada se ignora sin error.
 
 Aparte de la categoría, el informe da una **fuerza efectiva en bits**: el
 eslabón más débil entre las clases que el servidor usaría de verdad (NIST SP
-800-57 Part 1 Rev. 5). Se calcula con la clave `security_strength`, y afinar los
+800-57 Part 1 Rev. 5). Del certificado cuentan todas las claves en las que se apoya
+un cliente: la hoja, los intermedios enviados (no un ancla autofirmada) y el
+certificado alternativo de un servidor con dos; el informe dice cuál limita
+(«clave de un certificado intermedio», «clave del certificado alternativo»). Se calcula con la clave `security_strength`, y afinar los
 números aquí reafinar el informe sin tocar código:
 
 ```json
@@ -195,7 +221,10 @@ números aquí reafinar el informe sin tocar código:
   más específico primero) contra el nombre de la suite y del esquema de firma.
 - `asymmetric` traduce la clave del certificado a bits: el módulo RSA/DH por los
   umbrales ascendentes, el tamaño de campo de una curva EC dividido por
-  `ec_divisor`, o una curva con nombre.
+  `ec_divisor`, o una curva con nombre. El grupo DH de una suite DHE de TLS 1.2
+  se traduce con los mismos umbrales y entra como `key_exchange` (un DHE-1024
+  deja la conexión en unos 80 bits sea cual sea el resto), y una suite anónima
+  deja la autenticación en 0 bits (`authentication`): no autentica a nadie.
 - `levels` agrupa los bits efectivos en niveles (ascendente, gana el más alto):
   `broken` < 80, `legacy` 80, `transitional` 112, `acceptable` 128, `strong`
   192, `top` 256.
@@ -211,18 +240,25 @@ que ponen un techo a la letra por muy alta que salga la media.
 ```json
 "grades": [{"min": 95, "grade": "A+"}, {"min": 90, "grade": "A"}, ...],
 "grade_caps": {
-  "any_insecure_offered": "F",
-  "sslv2_supported": "F",   "sslv3_supported": "F",
+  "any_insecure_offered": "F",   "any_weak_offered": "C",
+  "sslv2_supported": "F",        "sslv3_supported": "F",
   "no_tls12_or_higher": "F",
   "weak_protocol_supported": "C",
-  "certificate_invalid": "F", "self_signed": "C"
+  "certificate_invalid": "F",    "self_signed": "C",
+  "certificate_not_retrieved": "C",
+  "critical_vulnerability": "F", "high_vulnerability": "C",
+  "active_vulnerability_confirmed": "F",
+  "tls_compression": "C",        "no_secure_renegotiation": "C"
 }
 ```
 
-Ofrecer una sola cosa `insecure` fuerza **F** aunque la media sea 90; hablar TLS
-1.0/1.1 topa en **C**; un certificado que un navegador rechazaría fuerza **F**.
-Los topes de certificado (`certificate_invalid`, `self_signed`) se explican en
-[`politica-configuracion.md`](politica-configuracion.md).
+Ofrecer una sola cosa `insecure` fuerza **F** aunque la media no lo sea (con una
+sola clase de peso 3 en `insecure` y las otras dos perfectas la puntuación es 67,
+una D); ofrecer algo `weak` (TLS 1.0/1.1 incluido) topa en **C**; un certificado
+que un navegador rechazaría fuerza **F**. Los topes de certificado
+(`certificate_invalid`, `self_signed`, `certificate_not_retrieved`) se explican en
+[`politica-configuracion.md`](politica-configuracion.md), y todos, con sus
+condiciones, en [`politica-puntuacion.md`](politica-puntuacion.md).
 
 ---
 

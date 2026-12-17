@@ -6,9 +6,13 @@
   "reference": "PCI DSS v4.0.1, Requirement 4.2.1 (strong cryptography and secure protocols for PAN in transit) and Requirement 2.2.7, with the Appendix G glossary definition of 'Strong Cryptography'; Appendix A2 (SSL/early TLS).",
   "url": "https://www.pcisecuritystandards.org/document_library/",
   "summary": "Payment-card baseline: strong cryptography = a minimum of 112 bits of effective key strength; no SSL/early TLS; no weak cipher suites.",
-  "notes": "Appendix G 'Strong Cryptography': 'based on industry-tested and accepted algorithms along with key lengths that provide a minimum of 112-bits of effective key strength and proper key-management practices' -- hence minimum_security_strength 112, certificate min_rsa_bits 2048 and min_ec_bits 224 (both = 112-bit strength). The same entry adds 'It is recommended that all new implementations use a minimum of 128-bits of effective key strength', which is a recommendation this profile reports rather than enforces. Protocols: Appendix A2 'SSL and early TLS must not be used as a security control'; the Req 4.2.1 guidance names 'SSL, SSH v1.0, and early TLS' as having known vulnerabilities. FLAG: the document names 'early TLS' (= TLS 1.0) and SSL, but does NOT name TLS 1.1 anywhere; tls1_1 is disallowed under Req 4.2.1's clause 'does not support ... use of insecure versions' together with its RFC 8996 deprecation, which is derived, not an explicit PCI naming. Cipher tags follow from the 112-bit floor: RC4, single DES and export are below it, three-key TDEA lost NIST approval after 2023, and NULL (no encryption) / anonymous (no authentication) / MD5 are not strong cryptography. disallow_sha1: SHA-1 signatures are no longer industry-accepted. Req 12.3.3 also wants a documented cipher-suite/protocol inventory, which the JSON report serves.",
+  "summaries": {"es": "Referencia para tarjetas de pago: criptografía robusta = un mínimo de 112 bits de fuerza efectiva de clave; ni SSL ni TLS antiguo; ninguna suite débil."},
+  "references": {"es": "PCI DSS v4.0.1, requisito 4.2.1 (criptografía robusta y protocolos seguros para los PAN en tránsito) y requisito 2.2.7, con la definición de 'Strong Cryptography' del glosario del apéndice G; apéndice A2 (SSL y las primeras versiones de TLS)."},
+  "notes": "Appendix G 'Strong Cryptography': 'based on industry-tested and accepted algorithms along with key lengths that provide a minimum of 112-bits of effective key strength and proper key-management practices' -- hence minimum_security_strength 112, certificate min_rsa_bits 2048 and min_ec_bits 224 (both = 112-bit strength). The same entry adds 'It is recommended that all new implementations use a minimum of 128-bits of effective key strength', which is a recommendation this profile reports rather than enforces. Protocols: Appendix A2 'SSL and early TLS must not be used as a security control'; the Req 4.2.1 guidance names 'SSL, SSH v1.0, and early TLS' as having known vulnerabilities. FLAG: the document names 'early TLS' (= TLS 1.0) and SSL, but does NOT name TLS 1.1 anywhere; tls1_1 is disallowed under Req 4.2.1's clause 'does not support ... use of insecure versions' together with its RFC 8996 deprecation, which is derived, not an explicit PCI naming. Cipher tags follow from the 112-bit floor: RC4, single DES and export are below it, three-key TDEA lost NIST approval after 2023, and NULL (no encryption) / anonymous (no authentication) / MD5 are not strong cryptography. disallow_sha1: SHA-1 signatures are no longer industry-accepted. Req 12.3.3 also wants a documented cipher-suite/protocol inventory, which the JSON report serves. ssl2: SSL is named with early TLS (Appendix A2; Req 4.2.1 guidance), and SSL 2.0 is the oldest SSL. certificate.require_valid: Req 4.2.1 (PDF p. 117, printed p. 112) 'Only trusted keys and certificates are accepted' and certificates 'are confirmed as valid and are not expired or revoked'. The key and signature rules apply to every certificate a client relies on. dh.min_bits 2048: the 112-bit floor of Appendix G (PDF p. 396) applied to the key exchange (FFC 2048 = 112 bits). vulnerabilities.forbid [critical, high]: Req 4.2.1 (PDF p. 117) 'The protocol in use supports only secure versions or configurations' -- a confirmed Heartbleed, CCS injection or ROBOT is not a secure configuration. compression.forbid and renegotiation.require_secure: Req 4.2.1 (PDF p. 117) 'The protocol in use supports only secure versions or configurations and does not support fallback to, or use of insecure versions, algorithms, key sizes, or implementations' -- TLS compression (CRIME) and a renegotiation without RFC 5746 (CVE-2009-3555) are insecure configurations with a published attack.",
+  "translated_notes": {"es": "Apéndice G, “Strong Cryptography”: “based on industry-tested and accepted algorithms along with key lengths that provide a minimum of 112-bits of effective key strength and proper key-management practices”; de ahí minimum_security_strength 112 y certificate.min_rsa_bits 2048 y min_ec_bits 224 (ambos equivalen a 112 bits). La misma entrada añade “It is recommended that all new implementations use a minimum of 128-bits of effective key strength”, una recomendación que este perfil informa pero no exige. Protocolos: apéndice A2, “SSL and early TLS must not be used as a security control”; la orientación del requisito 4.2.1 nombra “SSL, SSH v1.0, and early TLS” como protocolos con vulnerabilidades conocidas. SALVEDAD: el documento nombra “early TLS” (= TLS 1.0) y SSL, pero NO nombra TLS 1.1 en ninguna parte; tls1_1 se prohíbe por la cláusula del requisito 4.2.1, “does not support ... use of insecure versions”, junto con su retirada en el RFC 8996, lo que es una deducción y no una mención expresa de PCI. Las etiquetas de suite salen del mínimo de 112 bits: RC4, DES simple y las suites de exportación quedan por debajo, TDEA de tres claves perdió la aprobación del NIST después de 2023, y NULL (sin cifrado), las anónimas (sin autenticación) y MD5 no son criptografía robusta. disallow_sha1: la industria ya no acepta las firmas SHA-1. El requisito 12.3.3 pide además un inventario documentado de suites y protocolos, que sirve el informe JSON. ssl2: SSL se nombra junto con las primeras versiones de TLS (apéndice A2; orientación del requisito 4.2.1), y SSL 2.0 es el SSL más antiguo. certificate.require_valid: requisito 4.2.1 (p. 117 del PDF, p. 112 impresa), “Only trusted keys and certificates are accepted”, y los certificados “are confirmed as valid and are not expired or revoked”. Las reglas de clave y de firma se aplican a cada certificado en que confía un cliente. dh.min_bits 2048: el mínimo de 112 bits del apéndice G (p. 396 del PDF) aplicado al intercambio de claves (FFC 2048 = 112 bits). vulnerabilities.forbid (crítica y alta): requisito 4.2.1 (p. 117 del PDF), “The protocol in use supports only secure versions or configurations”; un Heartbleed, una inyección de CCS o un ROBOT confirmados no son una configuración segura. compression.forbid y renegotiation.require_secure: requisito 4.2.1 (p. 117 del PDF), “The protocol in use supports only secure versions or configurations and does not support fallback to, or use of insecure versions, algorithms, key sizes, or implementations”; la compresión TLS (CRIME) y una renegociación sin el RFC 5746 (CVE-2009-3555) son configuraciones inseguras con un ataque publicado."},
   "protocols": {
     "disallow": [
+      "ssl2",
       "ssl3",
       "tls1_0",
       "tls1_1"
@@ -28,7 +32,23 @@
   "certificate": {
     "min_rsa_bits": 2048,
     "min_ec_bits": 224,
-    "disallow_sha1": true
+    "disallow_sha1": true,
+    "require_valid": true
   },
-  "minimum_security_strength": 112
+  "minimum_security_strength": 112,
+  "dh": {
+    "min_bits": 2048
+  },
+  "vulnerabilities": {
+    "forbid": [
+      "critical",
+      "high"
+    ]
+  },
+  "compression": {
+    "forbid": true
+  },
+  "renegotiation": {
+    "require_secure": true
+  }
 }

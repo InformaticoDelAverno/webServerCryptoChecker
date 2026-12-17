@@ -1,0 +1,675 @@
+{
+  "generated_by": "tools/citations.py",
+  "generated_from": "docs/estandares/CITATION_MAP.md",
+  "profiles": {
+    "anssi": [
+      {
+        "location": "RègleTailleBlocSym",
+        "quote": "\"Une primitive de chiffrement par bloc doit opérer sur des blocs d'au moins 128 bits.\" (3DES block = 64 bits → non-conformant)",
+        "rule": "cipher_tags.disallow 3des"
+      },
+      {
+        "location": "RègleChiffFlot / RègleTailleCléSym",
+        "quote": "\">=128 bits\" minima; RC4/DES/export fail",
+        "rule": "cipher_tags.disallow rc4/des/export"
+      },
+      {
+        "location": "(no encryption / no authentication)",
+        "quote": "not conformant mechanisms",
+        "rule": "cipher_tags.disallow null/anon"
+      },
+      {
+        "location": "RègleHachage",
+        "quote": "\"La fonction de hachage SHA-1 n'est pas conforme au référentiel car elle ne respecte pas les règles RègleHachage.1 et RègleHachage.2.\"",
+        "rule": "cipher_tags.disallow md5/sha1"
+      },
+      {
+        "location": "RègleHachage",
+        "quote": "same — SHA-1 non-conformant",
+        "rule": "signature_algorithms.disallow sha1/md5 sigs"
+      },
+      {
+        "location": "RègleFactorisation.1",
+        "quote": "\"La taille minimale du module est de 2048 bits, pour une utilisation ne devant pas dépasser la fin de l'année 2030.\" (3072 from 2031)",
+        "rule": "certificate.min_rsa_bits = 2048"
+      },
+      {
+        "location": "RègleCourbeElliptiqueGFp.1",
+        "quote": "\"On emploiera des sous-groupes dont l'ordre est multiple d'un nombre premier d'au moins 250 bits.\"",
+        "rule": "certificate.min_ec_bits = 250"
+      },
+      {
+        "location": "RègleCourbeElliptiqueGFp.1 (p. 29)",
+        "quote": "\"On emploiera des sous-groupes dont l'ordre est multiple d'un nombre premier d'au moins 250 bits.\" (the ECDHE key exchange rests on the same problem as the certificate key)",
+        "rule": "groups.min_order_bits = 250"
+      },
+      {
+        "location": "RègleLogDiscretGFp.1 (p. 28)",
+        "quote": "\"La taille minimale de modules premiers est de 2048 bits pour une utilisation ne devant pas dépasser la fin de l'année 2030.\" (3072 from 2031)",
+        "rule": "dh.min_bits = 2048"
+      },
+      {
+        "location": "RègleHachage",
+        "quote": "SHA-1 non-conformant",
+        "rule": "certificate.disallow_sha1 = true"
+      },
+      {
+        "location": "RègleModeChiff, RègleChiffFlot",
+        "quote": "CBC+AES is a conformant example; ChaCha20 \"est conforme aux règles\"; PFS is a recommandation, not a règle",
+        "rule": "cbc, no-forward-secrecy, ChaCha20 NOT disallowed"
+      },
+      {
+        "location": "RègleHachage",
+        "quote": "every SSL 2.0 cipher is _WITH_MD5; MD5 is non-conformant",
+        "rule": "SSL 2.0 ciphers meet cipher_tags md5"
+      }
+    ],
+    "bsi-tr-02102-2": [
+      {
+        "location": "Table 2",
+        "quote": "\"TLS 1.0 and TLS 1.1 are not recommended\"; \"SSL v2 […] and SSL v3 […] are not recommended\"",
+        "rule": "protocols.allow [tls1_2, tls1_3]"
+      },
+      {
+        "location": "§3.3.1 (T3 PFS), §3.3.1.2 (T4 non-PFS), §3.4.4 (T13)",
+        "quote": "Table 3 \"Recommended cipher suites for TLS 1.2 with Perfect Forward Secrecy\" (AES CBC/GCM/CCM); Table 4 (non-PFS (EC)DH); Table 13 (TLS 1.3: TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_AES_128_CCM_SHA256). No ChaCha20 in any table.",
+        "rule": "cipher_suites.allow = Tables 3+4+13"
+      },
+      {
+        "location": "Tables 6 & 10",
+        "quote": "Table 6/10 list secp256r1/384r1/521r1, brainpoolP256r1/384r1/512r1 (+ RFC 8734 tls13 code points), ffdhe3072/4096. x25519/x448 absent.",
+        "rule": "groups.allow NIST + Brainpool + ffdhe3072/4096"
+      },
+      {
+        "location": "Table 11",
+        "quote": "Table 11 lists rsa_pss_rsae/pss_sha256/384/512 and ecdsa_secp256r1/384r1/521r1. rsa_pkcs1_ excluded: Table 12 note \"recommended only up to 2025 […] PKCS #1 v1.5\".",
+        "rule": "signature_algorithms.allow RSA-PSS + ECDSA"
+      },
+      {
+        "location": "§3.1.2",
+        "quote": "\"The security level […] is 120 bits.\"",
+        "rule": "minimum_security_strength = 120"
+      },
+      {
+        "location": "Table 14",
+        "quote": "\"RSA — 3000 Bit\"",
+        "rule": "certificate.min_rsa_bits = 3000"
+      },
+      {
+        "location": "Table 14",
+        "quote": "\"ECDSA — 250 Bit\"",
+        "rule": "certificate.min_ec_bits = 250"
+      },
+      {
+        "location": "Tables 11/12",
+        "quote": "no SHA-1 anywhere",
+        "rule": "certificate.disallow_sha1 = true"
+      },
+      {
+        "location": "§3.6.1 Table 14 (PDF p. 15)",
+        "quote": "\"Static and ephemeral Diffie-Hellman keys […] DH 3000 Bit\"",
+        "rule": "dh.min_bits = 3000"
+      }
+    ],
+    "cis-apache-2.4": [
+      {
+        "location": "Rec. 7.4",
+        "quote": "\"Ensure the TLSv1.0 and TLSv1.1 Protocols are Disabled\" — \"the only SSL/TLS protocols that should be allowed is TLSv1.2 along with the newer TLSv1.3 protocol\"",
+        "rule": "protocols.allow [tls1_2, tls1_3]"
+      },
+      {
+        "location": "Rec. 7.5",
+        "quote": "\"Ensure Weak SSL/TLS Ciphers Are Disabled\" — SSLCipherSuite ALL:!EXP:!NULL:!LOW:!SSLv2:!RC4:!aNULL",
+        "rule": "cipher_tags.disallow export/null/des/rc4/anon"
+      },
+      {
+        "location": "Rec. 7.8",
+        "quote": "\"Ensure Medium Strength SSL/TLS Ciphers Are Disabled\" — adds !3DES:!IDEA",
+        "rule": "cipher_tags.disallow 3des"
+      },
+      {
+        "location": "Rec. 7.12",
+        "quote": "\"Ensure Only Cipher Suites That Provide Forward Secrecy Are Enabled\" — \"require either the ECDHE or the DHE ephemeral key exchange\"",
+        "rule": "cipher_tags.disallow no-forward-secrecy"
+      },
+      {
+        "location": "Rec. 7.10",
+        "quote": "\"Ensure OCSP Stapling Is Enabled\" — SSLUseStapling On",
+        "rule": "ocsp_stapling.require"
+      },
+      {
+        "location": "Rec. 7.11 (L2)",
+        "quote": "\"Ensure HTTP Strict Transport Security Is Enabled\" — \"a max-age value of at least 480 seconds or more\"",
+        "rule": "hsts.require, min_age 480"
+      },
+      {
+        "location": "Rec. 6.5 (PDF p. 134)",
+        "quote": "\"Apply available Apache patches within 1 month of availability.\"",
+        "rule": "vulnerabilities.forbid = [critical, high]"
+      },
+      {
+        "location": "Rec. 7.2 (PDF p. 145)",
+        "quote": "\"Install a valid certificate signed by a commonly trusted certificate authority. To be valid, the certificate must be: Signed by a trusted certificate authority, Not be expired, and Have a common name that matches the host name of the web server\"",
+        "rule": "certificate.require_valid = true"
+      }
+    ],
+    "cis-iis-10": [
+      {
+        "location": "Rec. 7.2 (L1)",
+        "quote": "\"Ensure SSLv2 is Disabled\" — \"The SSLv2 protocol is not considered cryptographically secure\"",
+        "rule": "protocols.disallow ssl2"
+      },
+      {
+        "location": "Rec. 7.3/7.4/7.5",
+        "quote": "\"Ensure SSLv3 is Disabled\", \"Ensure TLS 1.0 is Disabled\", \"Ensure TLS 1.1 is Disabled\" (SCHANNEL Enabled=0); Rec. 7.6 \"Ensure TLS 1.2 is Enabled\"",
+        "rule": "protocols.disallow ssl3/tls1_0/tls1_1"
+      },
+      {
+        "location": "Rec. 7.7/7.8/7.9",
+        "quote": "\"Ensure NULL Cipher Suites is Disabled\", \"Ensure DES Cipher Suites is Disabled\", \"Ensure RC4 Cipher Suites is Disabled\"",
+        "rule": "cipher_tags.disallow null/des/rc4"
+      },
+      {
+        "location": "Rec. 7.1 (L2)",
+        "quote": "\"Ensure HSTS Header is set\" — \"Any value greater than 0 is acceptable\" (recommended 480)",
+        "rule": "hsts.require, min_age 1"
+      },
+      {
+        "location": "Overview (PDF p. 6)",
+        "quote": "\"Monitoring applications and libraries for vulnerabilities and quickly updating with the latest security patches\"",
+        "rule": "vulnerabilities.forbid = [critical, high]"
+      }
+    ],
+    "cis-nginx": [
+      {
+        "location": "Rec. 4.1.4",
+        "quote": "\"Ensure only modern TLS protocols are used\" — \"Removing legacy TLS and SSL protocols (SSL 3.0, TLS 1.0, 1.1 and 1.2), and enable stable TLS protocols (TLS 1.3)\"; remediation ssl_protocols TLSv1.3;",
+        "rule": "protocols.allow [tls1_3]"
+      },
+      {
+        "location": "Rec. 4.1.5",
+        "quote": "\"Disable weak ciphers\"; default policy HIGH:!aNULL:!MD5",
+        "rule": "cipher_tags.disallow null/anon/export/rc4/des/md5"
+      },
+      {
+        "location": "Rec. 4.1.7",
+        "quote": "\"Ensure Online Certificate Status Protocol (OCSP) stapling is enabled\" — ssl_stapling on; ssl_stapling_verify on;",
+        "rule": "ocsp_stapling.require"
+      },
+      {
+        "location": "Rec. 4.1.8",
+        "quote": "\"Ensure HTTP Strict Transport Security (HSTS) is enabled\" — \"A max-age directive of at least 31536000 (one year), with 63072000 (two years) being the recommended value.\"",
+        "rule": "hsts.require, min_age 31536000"
+      },
+      {
+        "location": "Rec. 1.2.2 (PDF p. 25)",
+        "quote": "\"As new security vulnerabilities are discovered, the corresponding fixes are implemented by your NGINX software package provider. Installing the latest software version ensures these fixes are available on your system.\"",
+        "rule": "vulnerabilities.forbid = [critical, high]"
+      },
+      {
+        "location": "Rec. 4.1.2 (PDF p. 86)",
+        "quote": "\"Without a certificate and full trust chain installed on your web server, modern browsers will flag your web server as untrusted.\"",
+        "rule": "certificate.require_valid = true"
+      }
+    ],
+    "cnsa-1.0": [
+      {
+        "location": "Table V (AES, SHA)",
+        "quote": "AES: \"Use 256-bit keys for all classification levels.\"; SHA: \"Use SHA-384 for all classification levels.\"",
+        "rule": "cipher_suites.allow = AES-256-GCM-SHA384 suites"
+      },
+      {
+        "location": "Table V (ECDH, DH)",
+        "quote": "ECDH: \"Use Curve P-384 for all classification levels.\"; DH: \"Minimum 3072-bit modulus for all classification levels\"",
+        "rule": "groups.allow = [secp384r1, ffdhe3072/4096/6144/8192]"
+      },
+      {
+        "location": "Table V (ECDSA, RSA, SHA)",
+        "quote": "ECDSA: \"Use Curve P-384\"; RSA: \"Minimum 3072-bit modulus\"; SHA: \"Use SHA-384\"",
+        "rule": "signature_algorithms.allow = ecdsa_secp384r1_sha384, rsa_pss/pkcs1_sha384"
+      },
+      {
+        "location": "Table V (RSA)",
+        "quote": "\"Minimum 3072-bit modulus for all classification levels.\"",
+        "rule": "certificate.min_rsa_bits = 3072"
+      },
+      {
+        "location": "Table V (ECDSA)",
+        "quote": "\"Use Curve P-384 for all classification levels.\"",
+        "rule": "certificate.min_ec_bits = 384"
+      },
+      {
+        "location": "Table V (AES-256/P-384/SHA-384)",
+        "quote": "the CNSA 1.0 primitives are all 192-bit strength",
+        "rule": "minimum_security_strength = 192"
+      },
+      {
+        "location": "Table V (DH)",
+        "quote": "\"Minimum 3072-bit modulus for all classification levels\"",
+        "rule": "dh.min_bits = 3072"
+      }
+    ],
+    "ens": [
+      {
+        "location": "§4.1 ¶61",
+        "quote": "\"Deberán utilizarse versiones de TLS 1.2 y 1.3 y no se autoriza el uso de versiones TLS inferiores.\"",
+        "rule": "protocols.allow [tls1_2, tls1_3]"
+      },
+      {
+        "location": "¶65 Tabla 4-1 (rows marked R), ¶67 Tabla 4-2",
+        "quote": "Tabla 4-1 R rows: the eight ECDHE AEAD suites (GCM/CCM/ChaCha20); Tabla 4-2: all five TLS 1.3 suites (all R). ¶67: \"Las cinco (5) cipher suites actuales para TLS 1.3 están autorizadas para uso recomendado.\"",
+        "rule": "cipher_suites.allow = 8 R suites (Tabla 4-1) + 5 (Tabla 4-2)"
+      },
+      {
+        "location": "§3 ¶10",
+        "quote": "L category: \"para estos mecanismos se define el periodo de validez hasta 2025 (31 de [diciembre])\" — window closed",
+        "rule": "(Legacy rows dropped)"
+      },
+      {
+        "location": "¶63",
+        "quote": "\"No se autorizan las cipher suites que: a) […] indiquen 'NULL' o 'anon' […] b) Que utilicen mecanismos […] que no se encuentren entre los autorizados […] Por ejemplo: TLS_RSA_WITH_RC4_128_MD5 o TLS_RSA_WITH_IDEA_CBC_SHA\"",
+        "rule": "null/anon/unauthorised forbidden"
+      },
+      {
+        "location": "§3 (R category strength)",
+        "quote": "R = \"una fortaleza […] de 128 bits o más\"",
+        "rule": "minimum_security_strength = 128"
+      },
+      {
+        "location": "Tabla 3-2 (R row)",
+        "quote": "\"RSA — n ≥ 3000, log2(e) > 16 — R\"",
+        "rule": "certificate.min_rsa_bits = 3000"
+      },
+      {
+        "location": "Tabla 3-4 (R curves)",
+        "quote": "R curves: BrainpoolP256r1, NIST P-256/secp256r1 and up",
+        "rule": "certificate.min_ec_bits = 256"
+      },
+      {
+        "location": "¶25",
+        "quote": "\"No se autoriza el uso de la función SHA-1, salvo en construcciones HMAC\"",
+        "rule": "certificate.disallow_sha1 = true"
+      },
+      {
+        "location": "¶50 / Tabla 4-2",
+        "quote": "\"Se autoriza también para uso recomendado el esquema ChaCha20+Poly1305\"",
+        "rule": "ChaCha20 authorised (kept in allowlist)"
+      },
+      {
+        "location": "RD 311/2022 Anexo II op.exp.4.1/4.2 (PDF p. 43); mp.com.3.2 (PDF p. 62)",
+        "quote": "\"Se atenderá a las especificaciones de los fabricantes en lo relativo a instalación y mantenimiento de los sistemas, lo que incluirá un seguimiento continuo de los anuncios de defectos.\" / \"Se dispondrá de un procedimiento para analizar, priorizar y determinar cuándo aplicar las actualizaciones de seguridad, parches, mejoras y nuevas versiones.\" / \"Se prevendrán ataques activos\"",
+        "rule": "vulnerabilities.forbid = [critical, high]"
+      },
+      {
+        "location": "RD 311/2022 Anexo II mp.com.3.1 (PDF p. 62); CCN-STIC-807 ¶64 (PDF p. 22)",
+        "quote": "\"se asegurará la autenticidad del otro extremo del canal de comunicación antes de intercambiar información\" / \"lo recomendado es la autenticación con certificados X.509v3\"",
+        "rule": "certificate.require_valid = true"
+      }
+    ],
+    "fips-140-3": [
+      {
+        "location": "SP 800-38D §1; FIPS 197/800-38A/C",
+        "quote": "800-38D: \"GCM is a mode of operation of the AES algorithm\" (approved AEAD); AES-CBC/CCM are approved AES modes; HMAC-SHA-1 approved for MAC. ChaCha20 has no NIST approval → excluded.",
+        "rule": "cipher_suites.allow = 28 non-anon AES suites"
+      },
+      {
+        "location": "SP 800-56A Rev.3 Appendix D, Tables 24 & 26",
+        "quote": "Table 24 approves P-224/256/384/521; Table 26 approves ffdhe2048–8192 (RFC 7919). x25519/x448 (RFC 7748) not in 800-56A → excluded.",
+        "rule": "groups.allow NIST P-curves + ffdhe"
+      },
+      {
+        "location": "FIPS 186-5 §1",
+        "quote": "\"Three techniques are approved. (1) […] RSA […] (2) […] ECDSA […] (3) […] EdDSA\". DSA: \"no longer approved […] for digital signature generation.\" SHA-1/MD5 sigs not approved.",
+        "rule": "signature_algorithms.allow RSA/ECDSA/EdDSA"
+      },
+      {
+        "location": "(112-bit FIPS floor)",
+        "quote": "consistent with 800-131A ≥112-bit",
+        "rule": "certificate.min_rsa_bits 2048 / min_ec_bits 224, strength 112"
+      },
+      {
+        "location": "SP 800-131A Rev. 2 Table 5 (PDF p. 21)",
+        "quote": "\"After December 31, 2023, the use of PKCS1-v 1_5 padding scheme is disallowed.\" FLAG: SP 800-140Cr2 points to the CMVP web list (not held); the CMVP applies the SP 800-131A transitions",
+        "rule": "TLS_RSA_WITH_ NOT in cipher_suites.allow"
+      }
+    ],
+    "iso-27002-8-24": [
+      {
+        "location": "§8.24 Control",
+        "quote": "\"Rules for the effective use of cryptography, including cryptographic key management, should be defined and implemented.\"",
+        "rule": "kind = policy-conformance; forbid weak/insecure"
+      },
+      {
+        "location": "§8.24 guidance b) / f)",
+        "quote": "b) \"establishing the type, strength and quality of the cryptographic algorithms required\"; f) \"cryptographic algorithms, cipher strength […] approved or required for use in the organization\"",
+        "rule": "names no algorithms (measure vs local policy)"
+      },
+      {
+        "location": "§8.24 Control",
+        "quote": "\"Rules for the effective use of cryptography […] should be defined and implemented\" (a confirmed critical or high vulnerability breaks the local rules)",
+        "rule": "vulnerabilities.forbid = [critical, high]"
+      }
+    ],
+    "mozilla-intermediate": [
+      {
+        "location": "configurations.intermediate.tls_versions",
+        "quote": "[\"TLSv1.2\",\"TLSv1.3\"]",
+        "rule": "protocols.allow = [tls1_2, tls1_3]"
+      },
+      {
+        "location": "configurations.intermediate.ciphersuites + ciphers.iana",
+        "quote": "3 TLS 1.3 suites + ECDHE/DHE AES_128/256_GCM and CHACHA20_POLY1305 (the full ciphers.iana list)",
+        "rule": "cipher_suites.allow = 12 AEAD/PFS suites"
+      },
+      {
+        "location": "configurations.intermediate.rsa_key_size",
+        "quote": "\"rsa_key_size\": 2048",
+        "rule": "certificate.min_rsa_bits = 2048"
+      },
+      {
+        "location": "certificate_curves",
+        "quote": "[\"prime256v1\",\"secp384r1\"]",
+        "rule": "certificate.min_ec_bits = 256"
+      },
+      {
+        "location": "certificate_signatures",
+        "quote": "[\"sha256WithRSAEncryption\",\"ecdsa-with-SHA256\",\"ecdsa-with-SHA384\",\"ecdsa-with-SHA512\"] (no SHA-1)",
+        "rule": "certificate.disallow_sha1 = true"
+      },
+      {
+        "location": "configurations.intermediate.certificate_types",
+        "quote": "\"certificate_types\": [\"ecdsa\",\"rsa\"]",
+        "rule": "certificate.allowed_key_types = [ecdsa, rsa]"
+      },
+      {
+        "location": "configurations.intermediate.certificate_signatures",
+        "quote": "[\"sha256WithRSAEncryption\",\"ecdsa-with-SHA256\",\"ecdsa-with-SHA384\",\"ecdsa-with-SHA512\"]",
+        "rule": "certificate.allowed_signatures"
+      },
+      {
+        "location": "configurations.intermediate.dh_param_size",
+        "quote": "\"dh_param_size\": 2048",
+        "rule": "dh.min_bits = 2048"
+      },
+      {
+        "location": "configurations.intermediate.ecdh_param_size, tls_curves",
+        "quote": "\"ecdh_param_size\": 256, \"tls_curves\": [\"X25519\",\"prime256v1\",\"secp384r1\"]",
+        "rule": "groups.min_order_bits = 256"
+      },
+      {
+        "location": "configurations.intermediate (the whole configuration)",
+        "quote": "FLAG (our reading): no field of 5.7; a confirmed critical or high vulnerability defeats what the configuration promises (Heartbleed leaks the key rsa_key_size sizes; CCS injection negotiates keys ciphers.iana never allowed)",
+        "rule": "vulnerabilities.forbid = [critical, high]"
+      },
+      {
+        "location": "configurations.intermediate.certificate_types, maximum_certificate_lifespan",
+        "quote": "FLAG (our reading): \"certificate_types\": [\"ecdsa\",\"rsa\"], \"maximum_certificate_lifespan\": 366 describe a CA-issued certificate within its lifespan; one a browser rejects is not it",
+        "rule": "certificate.require_valid = true"
+      }
+    ],
+    "mozilla-modern": [
+      {
+        "location": "configurations.modern.tls_versions",
+        "quote": "\"tls_versions\": [\"TLSv1.3\"]",
+        "rule": "protocols.allow = [tls1_3]"
+      },
+      {
+        "location": "configurations.modern.ciphersuites",
+        "quote": "[\"TLS_AES_128_GCM_SHA256\",\"TLS_AES_256_GCM_SHA384\",\"TLS_CHACHA20_POLY1305_SHA256\"] (and ciphers.openssl/ciphers.iana are [])",
+        "rule": "cipher_suites.allow = 3 TLS 1.3 suites"
+      },
+      {
+        "location": "configurations.modern.certificate_curves, ecdh_param_size",
+        "quote": "\"certificate_curves\": [\"prime256v1\",\"secp384r1\"], \"ecdh_param_size\": 256",
+        "rule": "certificate.min_ec_bits = 256"
+      },
+      {
+        "location": "configurations.modern.certificate_signatures",
+        "quote": "[\"ecdsa-with-SHA256\",\"ecdsa-with-SHA384\",\"ecdsa-with-SHA512\"] (no SHA-1)",
+        "rule": "certificate.disallow_sha1 = true"
+      },
+      {
+        "location": "configurations.modern.certificate_types",
+        "quote": "\"certificate_types\": [\"ecdsa\"]",
+        "rule": "certificate.allowed_key_types = [ecdsa]"
+      },
+      {
+        "location": "configurations.modern.ecdh_param_size, tls_curves",
+        "quote": "\"ecdh_param_size\": 256, \"tls_curves\": [\"X25519\",\"prime256v1\",\"secp384r1\"]",
+        "rule": "groups.min_order_bits = 256"
+      },
+      {
+        "location": "configurations.modern.certificate_signatures",
+        "quote": "[\"ecdsa-with-SHA256\",\"ecdsa-with-SHA384\",\"ecdsa-with-SHA512\"]",
+        "rule": "certificate.allowed_signatures = ECDSA SHA-2"
+      },
+      {
+        "location": "configurations.modern (the whole configuration)",
+        "quote": "FLAG (our reading): no field of 5.7; the configuration describes a correct TLS stack, and a confirmed critical or high vulnerability (Heartbleed leaks the key certificate_curves sizes; CCS injection negotiates keys ciphersuites never allowed) defeats what it promises",
+        "rule": "vulnerabilities.forbid = [critical, high]"
+      },
+      {
+        "location": "configurations.modern.certificate_types, maximum_certificate_lifespan",
+        "quote": "FLAG (our reading): \"certificate_types\": [\"ecdsa\"], \"maximum_certificate_lifespan\": 366 describe a CA-issued certificate within its lifespan; one a browser rejects is not it",
+        "rule": "certificate.require_valid = true"
+      }
+    ],
+    "nist-sp-800-131a": [
+      {
+        "location": "§3",
+        "quote": "\"a security strength of at least 112 bits is required at this time for applying cryptographic protection\"",
+        "rule": "minimum_security_strength = 112"
+      },
+      {
+        "location": "Table 1",
+        "quote": "\"Three-key TDEA Encryption — […] Disallowed after 2023\"",
+        "rule": "cipher_tags.disallow 3des"
+      },
+      {
+        "location": "§3 (112-bit floor)",
+        "quote": "below-112-bit or non-approved algorithms",
+        "rule": "cipher_tags.disallow rc4/des/export/null/anon/md5"
+      },
+      {
+        "location": "§5.5/Table 8",
+        "quote": "SHA-1 disallowed only for signature generation; HMAC-SHA-1 (the sha1 MAC tag) remains acceptable",
+        "rule": "cbc / sha1 NOT disallowed"
+      },
+      {
+        "location": "Table 8",
+        "quote": "\"SHA-1 […] Digital signature generation: Disallowed, except where specifically allowed by NIST protocol-specific guidance.\"",
+        "rule": "signature_algorithms.disallow rsa_pkcs1_sha1, ecdsa_sha1, rsa_pkcs1_md5"
+      },
+      {
+        "location": "Table 2 / Table 5",
+        "quote": "\"RSA: len(n) ≥ 2048\"",
+        "rule": "certificate.min_rsa_bits = 2048"
+      },
+      {
+        "location": "Table 2",
+        "quote": "\"ECDSA or EdDSA: len(n) ≥ 224\"",
+        "rule": "certificate.min_ec_bits = 224"
+      },
+      {
+        "location": "Table 8",
+        "quote": "a SHA-1 certificate signature is SHA-1 signature generation",
+        "rule": "certificate.disallow_sha1 = true"
+      },
+      {
+        "location": "Table 5, §6 (PDF p. 21)",
+        "quote": "\"After December 31, 2023, the use of PKCS1-v 1_5 padding scheme is disallowed.\" (RSA key transport: every TLS_RSA_WITH_ suite, RFC 5246 7.4.7.1)",
+        "rule": "cipher_tags.disallow rsa-kx"
+      },
+      {
+        "location": "Table 1, §3",
+        "quote": "every SSL 2.0 cipher is _WITH_MD5 (its MAC and key derivation); MD5 is not approved",
+        "rule": "SSL 2.0 ciphers meet cipher_tags md5"
+      },
+      {
+        "location": "(scope)",
+        "quote": "FLAG: the document rules on algorithms and key lengths, not on implementation flaws or certificate validity; the profile notes say so",
+        "rule": "no vulnerabilities.forbid, no require_valid"
+      }
+    ],
+    "nist-sp-800-52r2": [
+      {
+        "location": "§3.1",
+        "quote": "\"These servers […] shall not use TLS 1.0, SSL 3.0, or SSL 2.0.\"",
+        "rule": "protocols.disallow ssl3, tls1_0"
+      },
+      {
+        "location": "§3.1",
+        "quote": "\"These servers should not be configured to use TLS 1.1\" (government-only). FLAG: SHOULD-not, not SHALL-not — the stricter government audience.",
+        "rule": "protocols.disallow tls1_1"
+      },
+      {
+        "location": "§3.3.1",
+        "quote": "\"The server shall be configured to only use cipher suites that are composed entirely of NIST-approved algorithms\" and \"Cipher suites that do not appear in this section […] shall not be used.\" (§3.3.1.1 lists AES-GCM/CCM/CBC only — no RC4/3DES/DES/export/NULL/anon/MD5.)",
+        "rule": "cipher_tags.disallow rc4/3des/des/export/null/anon/md5"
+      },
+      {
+        "location": "§3.3.1.1.1/.2, footnote 21",
+        "quote": "AES-CBC suites are listed as acceptable; fn 21 permits SHA-1 MAC for TLS 1.0/1.1",
+        "rule": "cbc / sha1 NOT disallowed"
+      },
+      {
+        "location": "§3.3.2.1 (p.19)",
+        "quote": "\"All server and client certificates shall contain public keys that offer at least 112 bits of security […] All symmetric algorithms used to protect the TLS data shall use keys that offer at least 112 bits of security.\"",
+        "rule": "minimum_security_strength = 112"
+      },
+      {
+        "location": "§3.2.1 profile table",
+        "quote": "\"2048-bit RSA key modulus or other approved lengths\"",
+        "rule": "certificate.min_rsa_bits = 2048"
+      },
+      {
+        "location": "§3.2",
+        "quote": "\"either curve P-256 or curve P-384 should be used for the public key\"",
+        "rule": "certificate.min_ec_bits = 256"
+      },
+      {
+        "location": "§3.3.1 / p.19 (via SP 800-131A)",
+        "quote": "certificate signatures must \"offer at least 112 bits of security\"; SHA-1 signature generation is disallowed (the narrow TLS CertificateVerify exception aside, fn 21)",
+        "rule": "certificate.disallow_sha1 = true"
+      },
+      {
+        "location": "§3.1 (PDF p. 17)",
+        "quote": "\"servers shall not allow the use of SSL 2.0 or SSL 3.0\"",
+        "rule": "protocols.disallow ssl2"
+      },
+      {
+        "location": "§3.3.2 (PDF p. 30)",
+        "quote": "\"All server and client certificates and certificates in their certification paths shall be signed using key pairs that offer at least 112 bits of security\"",
+        "rule": "certificate rules on the whole path"
+      },
+      {
+        "location": "§3.2 (PDF p. 18)",
+        "quote": "\"TLS servers shall be configured with certificates issued by a CA that publishes revocation information\"",
+        "rule": "certificate.require_valid = true"
+      },
+      {
+        "location": "§3.3.1 (PDF p. 24)",
+        "quote": "\"each ephemeral key-pair (i.e., the server ephemeral key-pair and the client ephemeral key-pair) shall have at least 112 bits of security\"",
+        "rule": "dh.min_bits = 2048"
+      },
+      {
+        "location": "§3.7 (PDF p. 41)",
+        "quote": "\"the null compression method shall be enabled, and all other compression methods shall be disabled\"",
+        "rule": "compression.forbid = true"
+      },
+      {
+        "location": "§3.4.1.1 (PDF p. 31)",
+        "quote": "\"Server implementations shall perform initial and subsequent renegotiations in accordance with RFC 5746\"",
+        "rule": "renegotiation.require_secure = true"
+      },
+      {
+        "location": "§3.3.1 (PDF p. 24)",
+        "quote": "\"Cipher suites that do not appear in this section, Appendix C, or Appendix D shall not be used.\"",
+        "rule": "cipher_suites.allow = 84 suites (§3.3.1.1-§3.3.1.2 + Appendix C)"
+      },
+      {
+        "location": "Appendix D.1 (PDF p. 60)",
+        "quote": "\"If RSA key transport is needed while a new traffic inspection strategy is being developed, only RSA key transport cipher suites from the following list may be used.\" […] \"See transition guidance in SP 800-131A [10] for information on deprecation timelines.\" FLAG: SP 800-131A Table 5 disallows PKCS#1 v1.5 key transport after 2023, so the transition is over at today's date",
+        "rule": "Appendix D (RSA key transport) NOT in the allowlist"
+      },
+      {
+        "location": "§3.2 (PDF p. 18)",
+        "quote": "\"At a minimum, TLS servers conforming to this specification shall be configured with an RSA signature certificate or an ECDSA signature certificate.\"",
+        "rule": "certificate.required_key_types = [rsa, ecdsa]"
+      },
+      {
+        "location": "§3.8 (PDF p. 41)",
+        "quote": "\"The server and associated platform shall be kept up-to-date in terms of security patches.\"",
+        "rule": "vulnerabilities.forbid = [critical, high]"
+      }
+    ],
+    "pci-dss-4": [
+      {
+        "location": "Appendix G \"Strong Cryptography\"",
+        "quote": "\"based on industry-tested and accepted algorithms along with key lengths that provide a minimum of 112-bits of effective key strength and proper key-management practices\"",
+        "rule": "minimum_security_strength = 112"
+      },
+      {
+        "location": "Appendix G (= 112-bit strength)",
+        "quote": "same \"112-bits of effective key strength\" (RSA-2048 and P-224 are the 112-bit sizes)",
+        "rule": "certificate.min_rsa_bits 2048 / min_ec_bits 224"
+      },
+      {
+        "location": "Appendix G",
+        "quote": "\"It is recommended that all new implementations use a minimum of 128-bits of effective key strength\"",
+        "rule": "128-bit reported not enforced"
+      },
+      {
+        "location": "Appendix A2",
+        "quote": "\"SSL and early TLS must not be used as a security control to meet these requirements\" (early TLS = TLS 1.0)",
+        "rule": "protocols.disallow ssl3, tls1_0"
+      },
+      {
+        "location": "Req 4.2.1",
+        "quote": "\"The protocol in use supports only secure versions or configurations and does not support fallback to, or use of insecure versions\". FLAG: PCI names only \"SSL and early TLS\" (=TLS 1.0); TLS 1.1 is derived from the \"insecure versions\" clause + RFC 8996, not explicitly named.",
+        "rule": "protocols.disallow tls1_1"
+      },
+      {
+        "location": "Appendix G (112-bit floor)",
+        "quote": "below-112-bit or non-approved algorithms are not \"strong cryptography\"; three-key TDEA lost NIST approval after 2023",
+        "rule": "cipher_tags.disallow rc4/3des/des/export/null/anon/md5"
+      },
+      {
+        "location": "Req 4.2.1 guidance",
+        "quote": "\"Some protocol implementations (such as SSL, SSH v1.0, and early TLS) have known vulnerabilities\"; SHA-1 signatures are no longer industry-accepted",
+        "rule": "certificate.disallow_sha1 = true"
+      },
+      {
+        "location": "Appendix A2; Req 4.2.1 guidance",
+        "quote": "\"SSL and early TLS must not be used as a security control\" (SSL 2.0 is SSL)",
+        "rule": "protocols.disallow ssl2"
+      },
+      {
+        "location": "Req 4.2.1 (PDF p. 117)",
+        "quote": "\"Only trusted keys and certificates are accepted.\" / \"confirmed as valid and are not expired or revoked\"",
+        "rule": "certificate.require_valid = true"
+      },
+      {
+        "location": "Appendix G (PDF p. 396)",
+        "quote": "\"a minimum of 112-bits of effective key strength\" (FFC 2048 = 112 bits)",
+        "rule": "dh.min_bits = 2048"
+      },
+      {
+        "location": "Req 4.2.1 (PDF p. 117)",
+        "quote": "\"The protocol in use supports only secure versions or configurations\"",
+        "rule": "vulnerabilities.forbid = [critical, high]"
+      },
+      {
+        "location": "Req 4.2.1 (PDF p. 117)",
+        "quote": "\"The protocol in use supports only secure versions or configurations and does not support fallback to, or use of insecure versions, algorithms, key sizes, or implementations.\" (TLS compression: CRIME)",
+        "rule": "compression.forbid = true"
+      },
+      {
+        "location": "Req 4.2.1 (PDF p. 117)",
+        "quote": "\"The protocol in use supports only secure versions or configurations […]\" (renegotiation without RFC 5746: CVE-2009-3555)",
+        "rule": "renegotiation.require_secure = true"
+      }
+    ]
+  },
+  "schema_version": "1.0"
+}

@@ -74,7 +74,7 @@ RSA/ECDSA/EdDSA, cada una trazada a su fuente archivada (SP 800-38D para GCM, SP
 800-56Ar3 Tablas 24/26 para grupos, FIPS 186-5 para firmas). ChaCha20 y x25519/x448
 se excluyen **porque no tienen aprobación NIST** — verificable en los documentos
 presentes. El `notes` declara la limitación de fondo: FIPS 140-3 valida un
-*módulo*, no solo nombres de algoritmo; un PASS es necesario, no suficiente.
+*módulo*, no solo nombres de algoritmo; un `cumple` es necesario, no suficiente.
 
 ### CNSA 1.0 (1/1) — VERIFICADO
 `cnsa-1.0` sale de la Tabla V de `CSA_CNSA_2.0_ALGORITHMS.pdf`: AES-256-GCM-SHA384,
@@ -109,7 +109,7 @@ que una clave RSA hipotética de 3000–3071 bits (que no se usa en la práctica
 podría pasar `min_rsa_bits` y aun así tropezar con la puerta de fuerza. Las claves
 reales de 3072 bits satisfacen ambas.
 
-### PCI DSS 4 (1/1) — VERIFICADO
+### PCI DSS v4.0.1 (1/1) — VERIFICADO
 `pci-dss-4` (de `PCI-DSS-v4_0_1.pdf`): strength 112 (Apéndice G «Strong
 Cryptography»), prohíbe ssl3/tls1_0/tls1_1 y las etiquetas débiles.
 **Matiz declarado:** TLS 1.1 no lo nombra PCI explícitamente; se deriva de la
@@ -184,7 +184,7 @@ lista `vulnerabilities`:
 | `RC4` | `["CVE-2013-2566","CVE-2015-2808"]` ✅ |
 | `FREAK-LOGJAM` | `["CVE-2015-0204","CVE-2015-4000"]` ✅ |
 | `CVE-2011-3389` (BEAST) | `["CVE-2011-3389"]` ✅ |
-| `NO-FORWARD-SECRECY` | `["CVE-2017-13099"]` ✅ |
+| `NO-FORWARD-SECRECY` | `["CVE-2017-13099"]` ✅ — hoy cita RFC 9325 §4.1: ese CVE era el de ROBOT de un fabricante concreto, no el de la falta de forward secrecy |
 | **`NULL-CIPHER`** | **`[]`** ⚠️ |
 | **`ANON-CIPHER`** | **`[]`** ⚠️ |
 | **`DES`** | **`[]`** ⚠️ |

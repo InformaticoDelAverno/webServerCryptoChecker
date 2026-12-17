@@ -39,7 +39,7 @@ que no negoció nada da listas vacías, no un error.
 |---|---|
 | `server.offered_ciphers` | Los nombres de todas las suites que el servidor acepta, p. ej. `"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"`. |
 | `server.offers_cipher(nombre)` | Si ofrece esa suite en concreto. |
-| `server.cipher_tags(nombre)` | Las **etiquetas de forma** de una suite, leídas mecánicamente de su nombre: `cbc`, `aead`, `rc4`, `3des`, `des`, `md5`, `sha1`, `null`, `anon`, `export`, y `pfs` o `no-forward-secrecy`. Razonar por etiqueta en vez de por nombre hace que tu plugin siga funcionando cuando aparezca una suite que hoy no existe. |
+| `server.cipher_tags(nombre)` | Las **etiquetas de forma** de una suite, leídas mecánicamente de su nombre: `cbc`, `aead`, `rc4`, `3des`, `des`, `md5`, `sha1`, `idea`, `null`, `anon`, `export`, `ccm8`, `static-dh`, `block-64`, `rsa-kx`, y `pfs` o `no-forward-secrecy`. Razonar por etiqueta en vez de por nombre hace que tu plugin siga funcionando cuando aparezca una suite que hoy no existe. |
 
 > A diferencia de la política de algoritmos, `cipher_tags` no consulta ninguna
 > tabla: las deriva del nombre estandarizado, que está estructurado a propósito.
@@ -82,6 +82,13 @@ También trae métodos: `leaf.is_expired(ahora)`, `leaf.is_not_yet_valid(ahora)`
 `server.caa_records` es la lista de registros CAA del dominio; cada uno tiene
 `flags`, `tag` (`"issue"`, `"issuewild"`, `"iodef"`…) y `value`. Lista vacía
 significa que el dominio no publica CAA.
+
+### El idioma del informe
+
+`server.t(clave, **args)` es el traductor del informe. Si escribes la evidencia
+con claves del catálogo (`server.t("plg.mi_plugin.detalle", n=3)`), sale en el
+idioma que pidió quien escanea; una clave desconocida vuelve tal cual, así que
+puedes seguir escribiendo cadenas literales sin más.
 
 ### Las clasificaciones
 

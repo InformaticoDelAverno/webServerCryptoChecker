@@ -17,6 +17,7 @@ from typing import List, Optional, Tuple
 from ..i18n import DEFAULT_LANGUAGE, Translator
 from ..messages import MESSAGES
 from ..models import Finding, Severity, SseInfo, Target
+from ..targets import wire_host, wire_path
 from ..tls.tls12 import fetch_over_tls12
 from ..tls.tls13 import fetch_over_tls13
 from .websocket import _parse_response  # a plain HTTP status/header split, shared
@@ -29,11 +30,13 @@ _EVENT_STREAM = "text/event-stream"
 _FOREIGN_ORIGIN = "https://cross-site.invalid"
 
 
-def build_request(host: str, path: str, origin: Optional[str] = None) -> bytes:
+def build_request(
+    host: str, path: str, origin: Optional[str] = None, port: Optional[int] = None
+) -> bytes:
     """A GET that asks for an event stream (RFC-less, but the EventSource contract)."""
     lines = [
-        f"GET {path or '/'} HTTP/1.1",
-        f"Host: {host}",
+        f"GET {wire_path(path)} HTTP/1.1",
+        f"Host: {wire_host(host, port)}",
         "Accept: text/event-stream",
         "User-Agent: web-crypto-checker",
         "Connection: close",
@@ -41,7 +44,7 @@ def build_request(host: str, path: str, origin: Optional[str] = None) -> bytes:
     if origin is not None:
         lines.append(f"Origin: {origin}")
     lines.extend(["", ""])
-    return "\r\n".join(lines).encode("latin1")
+    return "\r\n".join(lines).encode("ascii")
 
 
 def _fetch(
@@ -49,7 +52,7 @@ def _fetch(
 ) -> Tuple[bytes, Optional[str]]:
     """Complete a TLS handshake and send one event-stream request."""
     host = target.effective_sni or target.host
-    request = build_request(host, target.path, origin)
+    request = build_request(host, target.path, origin, target.port)
     sni = target.effective_sni
     if supports_tls13:
         return fetch_over_tls13(address, target.port, request, sni, timeout)

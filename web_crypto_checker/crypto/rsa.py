@@ -11,6 +11,24 @@ import hashlib
 import hmac
 from typing import Dict
 
+#: The largest modulus and public exponent a signature is verified with. A modular
+#: exponentiation costs roughly the cube of the modulus length times the exponent
+#: length, so a hostile "intermediate" with a 64-kbit modulus and an exponent as long
+#: costs minutes of CPU per link; real keys stop at 16384 bits and their exponent at
+#: 65537 (CA/B Forum BR 6.1.6 asks for an odd exponent of at most 2^256 - 1; nothing
+#: in use goes past 32 bits, so 64 is the bound). A key outside them is not verified.
+MAX_MODULUS_BITS = 16384
+MAX_EXPONENT_BITS = 64
+
+
+def verifiable_key(modulus: int, exponent: int) -> bool:
+    """Whether a key is within the bounds this module is willing to verify with."""
+    return (
+        0 < modulus.bit_length() <= MAX_MODULUS_BITS
+        and 0 < exponent.bit_length() <= MAX_EXPONENT_BITS
+    )
+
+
 #: The DigestInfo DER header that precedes the raw hash in a PKCS#1 v1.5 block.
 _DIGEST_INFO: Dict[str, bytes] = {
     "sha256": bytes.fromhex("3031300d060960864801650304020105000420"),
@@ -26,8 +44,10 @@ def verify_pkcs1(
     prefix = _DIGEST_INFO.get(hash_name)
     if prefix is None:
         return False
+    if not verifiable_key(modulus, exponent):
+        return False
     key_length = (modulus.bit_length() + 7) // 8
-    if len(signature) != key_length or modulus <= 0:
+    if len(signature) != key_length:
         return False
     opened = pow(int.from_bytes(signature, "big"), exponent, modulus).to_bytes(key_length, "big")
     digest = hashlib.new(hash_name, message).digest()
@@ -59,8 +79,10 @@ def verify_pss(
     salt_length: int,
 ) -> bool:
     """Verify an RSASSA-PSS signature over ``message`` (RFC 8017 8.1.2, 9.1.2)."""
+    if not verifiable_key(modulus, exponent):
+        return False
     key_length = (modulus.bit_length() + 7) // 8
-    if len(signature) != key_length or modulus <= 0:
+    if len(signature) != key_length:
         return False
     encoded_bits = modulus.bit_length() - 1  # emBits: one less than the modulus
     encoded_length = (encoded_bits + 7) // 8

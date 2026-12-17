@@ -18,8 +18,13 @@ partir de una aritmética. Para eso están los plugins.
   como un hallazgo que lo nombra.
 
 Cargar código es cargar código: los directorios de plugins son **explícitos**
-(nunca el directorio de trabajo), y uno que el grupo u otros puedan escribir se
-**rechaza** (evita que alguien ejecute código como quien lanza el escaneo).
+(nunca el directorio de trabajo), y se **rechaza** el plugin cuyo fichero, cuyo
+directorio o cualquier directorio por encima de su ubicación real pueda escribirlo el
+grupo u otros, o pertenezca a un usuario que no sea quien lanza el escaneo ni root (evita
+que alguien ejecute código como quien lanza el escaneo). La única excepción es un
+directorio por encima de root con el bit *sticky*, como `/tmp`, donde nadie puede
+renombrar lo que no es suyo. Por qué no se ha cargado se dice en el idioma pedido
+(«aviso: plugin no cargado: … no es seguro: … es escribible por el grupo u otros…»).
 
 ## Un plugin es un fichero
 
@@ -55,8 +60,19 @@ La `ServerView` expone **lo observado, y nada de lo concluido**:
 - `server.certificate()` (el certificado hoja) y `server.leaf`
 - `server.caa_records`
 - `server.assessment(key)` y `server.assessments`
+- `server.t(clave, **args)`: el traductor del informe, por si quieres que la
+  evidencia salga en el idioma elegido. Una clave que no exista vuelve tal cual,
+  así que un plugin de terceros puede ignorarlo y escribir sus cadenas
+  directamente.
 
 No hay ahí ninguna nota, grado ni veredicto: esa frontera es el punto.
+
+Los plugins **incluidos** traducen además su `NAME`, `DESCRIPTION` y
+`REMEDIATION` con una capa opcional: si el catálogo de mensajes tiene
+`plg.<id>.name` / `.description` / `.remediation` (el `ID` en minúsculas y con
+`_` en lugar de `-`), el informe usa esa traducción; si no, el literal del
+plugin. Un plugin de terceros no necesita tocar el catálogo: sus literales se
+publican tal y como los escribió.
 
 ## Los tres tipos
 
@@ -81,15 +97,12 @@ variable `WEB_CRYPTO_CHECKER_WEB_PLUGIN_DIR`, no por el formulario.
 
 ## Los de serie
 
-Vienen cuatro, cargados igual que un plugin de terceros (así son también ejemplos
+Vienen tres, cargados igual que un plugin de terceros (así son también ejemplos
 trabajados):
 
 - **Simulación de clientes**: qué clientes conocidos (navegadores actuales, Java
   8/11, Android 5, IE8/XP…) completarían el handshake, cruzando lo enumerado con
   un perfil de cada cliente. Es una observación (INFO), no una nota.
-- **Vigencia del certificado**: una hoja válida más de 398 días (el tope del
-  CA/Browser Forum). Es un plugin porque hay que **calcular** los días entre dos
-  fechas.
 - **Autorización del emisor por CAA**: heurística conservadora (solo CAs muy
   conocidas, y solo cuando ninguno de sus identificadores está entre los
   autorizados), segura precisamente porque como observación no puede cambiar la
@@ -97,3 +110,7 @@ trabajados):
 - **Certificado compartido** (`fleet`): el mismo certificado —y por tanto la
   misma clave privada— presentado por más de un servidor del escaneo. A menudo es
   deliberado (un balanceador), pero conviene verlo. Ver [`plugin-fleet.md`](plugin-fleet.md).
+
+La vigencia máxima del certificado según la fecha de emisión (el calendario SC-081
+del CA/Browser Forum) ya no es un plugin: la juzga el análisis del certificado y da
+`CERT-VALIDITY-TOO-LONG`. Antes salía dos veces, con dos ids.

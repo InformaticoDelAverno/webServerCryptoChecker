@@ -74,7 +74,7 @@ RSA/ECDSA/EdDSA signatures, each traced to its archived source (SP 800-38D for
 GCM, SP 800-56Ar3 Tables 24/26 for groups, FIPS 186-5 for signatures). ChaCha20
 and x25519/x448 are excluded **because they have no NIST approval** — verifiable
 in the documents present. The `notes` declares the underlying limit: FIPS 140-3
-validates a *module*, not just algorithm names; a PASS is necessary, not
+validates a *module*, not just algorithm names; a `pass` is necessary, not
 sufficient.
 
 ### CNSA 1.0 (1/1) — VERIFIED
@@ -110,7 +110,7 @@ below the 3072→128-bit threshold that `strength.py` uses, so a hypothetical
 3000–3071-bit RSA key (not used in practice) could pass `min_rsa_bits` yet still
 trip the strength gate. Real 3072-bit keys satisfy both.
 
-### PCI DSS 4 (1/1) — VERIFIED
+### PCI DSS v4.0.1 (1/1) — VERIFIED
 `pci-dss-4` (from `PCI-DSS-v4_0_1.pdf`): strength 112 (Appendix G "Strong
 Cryptography"), disallows ssl3/tls1_0/tls1_1 and the weak tags.
 **Declared nuance:** PCI does not name TLS 1.1 explicitly; it is derived from the
@@ -185,7 +185,7 @@ This is the audit's one real finding. Of the ten entries in the
 | `RC4` | `["CVE-2013-2566","CVE-2015-2808"]` ✅ |
 | `FREAK-LOGJAM` | `["CVE-2015-0204","CVE-2015-4000"]` ✅ |
 | `CVE-2011-3389` (BEAST) | `["CVE-2011-3389"]` ✅ |
-| `NO-FORWARD-SECRECY` | `["CVE-2017-13099"]` ✅ |
+| `NO-FORWARD-SECRECY` | `["CVE-2017-13099"]` ✅ — it now cites RFC 9325 §4.1: that CVE was one vendor's ROBOT CVE, not the lack of forward secrecy |
 | **`NULL-CIPHER`** | **`[]`** ⚠️ |
 | **`ANON-CIPHER`** | **`[]`** ⚠️ |
 | **`DES`** | **`[]`** ⚠️ |

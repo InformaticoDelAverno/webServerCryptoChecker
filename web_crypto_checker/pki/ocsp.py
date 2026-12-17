@@ -32,6 +32,17 @@ from .certificates import (
 
 _SHA1_OID = bytes.fromhex("2b0e03021a")  # 1.3.14.3.2.26
 _SHA1_OID_DOTTED = "1.3.14.3.2.26"
+#: The CertID hashes a response may use, by OID. The request asks with SHA-1, as RFC 5019
+#: 2.1.1 requires of a client (the CA/Browser Forum responders answer SHA-1 CertIDs): the
+#: CertID hash only names the certificate, the response's own signature is what protects
+#: it. A response -- a stapled one above all -- may still name it with a SHA-2 hash (RFC
+#: 6960 4.1.1 lets the requester choose), and that is the same certificate.
+_CERT_ID_HASHES = {
+    _SHA1_OID_DOTTED: "sha1",
+    "2.16.840.1.101.3.4.2.1": "sha256",
+    "2.16.840.1.101.3.4.2.2": "sha384",
+    "2.16.840.1.101.3.4.2.3": "sha512",
+}
 _RSA_PSS_OID = "1.2.840.113549.1.1.10"
 _OCSP_SIGNING = "OCSPSigning"
 _OCSP_STATUS = {0: "good", 1: "revoked", 2: "unknown"}
@@ -56,8 +67,10 @@ def _certificate_fields(der: bytes) -> Tuple[Node, int]:
     return tbs, index
 
 
-def _cert_id(leaf_der: bytes, issuer_der: bytes) -> Optional[Tuple[bytes, bytes, int]]:
-    """The (issuer-name SHA-1, issuer-key SHA-1, serial) that identifies the leaf."""
+def _cert_id(
+    leaf_der: bytes, issuer_der: bytes, hash_name: str = "sha1"
+) -> Optional[Tuple[bytes, bytes, int]]:
+    """The (issuer-name hash, issuer-key hash, serial) that identifies the leaf."""
     try:
         leaf_tbs, leaf_index = _certificate_fields(leaf_der)
         issuer_tbs, issuer_index = _certificate_fields(issuer_der)
@@ -66,7 +79,11 @@ def _cert_id(leaf_der: bytes, issuer_der: bytes) -> Optional[Tuple[bytes, bytes,
         issuer_key = issuer_tbs.children[issuer_index + 5].children[1].content[1:]
     except (Asn1Error, IndexError):
         return None
-    return hashlib.sha1(issuer_name).digest(), hashlib.sha1(issuer_key).digest(), serial
+    return (
+        hashlib.new(hash_name, issuer_name).digest(),
+        hashlib.new(hash_name, issuer_key).digest(),
+        serial,
+    )
 
 
 def build_request(leaf_der: bytes, issuer_der: bytes) -> Optional[bytes]:
@@ -91,14 +108,21 @@ def _embedded_certs(basic: Node) -> List[bytes]:
     return []
 
 
-def _authorised_signers(basic: Node, issuer: _SignedCert) -> List[_SignedCert]:
+def _authorised_signers(
+    basic: Node, issuer: _SignedCert, now: Optional[float] = None
+) -> List[_SignedCert]:
     """The signers whose signature would make the response authentic: the issuer, plus
-    any embedded certificate the issuer signed and marked for OCSP signing (RFC 6960
-    4.2.2.2). Each returned item is a parsed signer usable with ``verify_signature``."""
+    any embedded certificate the issuer signed, marked for OCSP signing and within its
+    validity period at ``now`` (RFC 6960 4.2.2.2; an expired delegated responder speaks
+    for no one). Each returned item is a parsed signer usable with ``verify_signature``."""
+    moment = now if now is not None else time.time()
     signers = [issuer]
     for cert_der in _embedded_certs(basic):
         responder = _signed_cert(cert_der)
         if responder is None:
+            continue
+        if (responder.not_before is not None and responder.not_before > moment) or (
+                responder.not_after is not None and responder.not_after < moment):
             continue
         signed_by_issuer = verify_signature(
             responder.tbs, responder.signature_oid, responder.rsa_signature,
@@ -110,7 +134,9 @@ def _authorised_signers(basic: Node, issuer: _SignedCert) -> List[_SignedCert]:
     return signers
 
 
-def _response_is_authentic(basic: Node, issuer: _SignedCert) -> bool:
+def _response_is_authentic(
+    basic: Node, issuer: _SignedCert, now: Optional[float] = None
+) -> bool:
     """Whether the BasicOCSPResponse signature verifies under an authorised signer."""
     tbs = basic.children[0]
     algorithm = basic.children[1]
@@ -119,23 +145,25 @@ def _response_is_authentic(basic: Node, issuer: _SignedCert) -> bool:
     pss = _pss_parameters(algorithm) if oid == _RSA_PSS_OID else None
     return any(
         verify_signature(tbs.raw, oid, signature, signer, pss) is True
-        for signer in _authorised_signers(basic, issuer)
+        for signer in _authorised_signers(basic, issuer, now)
     )
 
 
 def _single_response_status(
-    tbs: Node, expected: Tuple[bytes, bytes, int], now: float
+    tbs: Node, leaf_der: bytes, issuer_der: bytes, now: float
 ) -> Optional[str]:
-    """The status of the SingleResponse whose CertID matches ``expected`` and that is
-    current, or ``None`` when there is no matching, fresh response."""
+    """The status of the SingleResponse whose CertID names this leaf (with any hash of
+    ``_CERT_ID_HASHES``) and that is current, or ``None`` when there is no matching,
+    fresh response."""
     responses = next(child for child in tbs.children if child.tag == 0x30)
     for single in responses.children:
         cert_id = single.children[0]
-        if _oid(cert_id.children[0].children[0]) != _SHA1_OID_DOTTED:
+        hash_name = _CERT_ID_HASHES.get(_oid(cert_id.children[0].children[0]))
+        if hash_name is None:
             continue  # a CertID hash this does not compute
         fields = (cert_id.children[1].content, cert_id.children[2].content,
                   cert_id.children[3].integer())
-        if fields != expected:
+        if fields != _cert_id(leaf_der, issuer_der, hash_name):
             continue
         this_update = _time(single.children[2])
         # nextUpdate is the optional [0] element right after thisUpdate (RFC 6960 4.2.1).
@@ -165,9 +193,9 @@ def authenticated_status(
             return "", "OCSP responder returned an error status"
         response_bytes = response.children[1].children[0]  # [0] EXPLICIT -> ResponseBytes
         basic = asn1.parse(response_bytes.children[1].content)  # BasicOCSPResponse
-        if not _response_is_authentic(basic, issuer):
+        if not _response_is_authentic(basic, issuer, moment):
             return "", "OCSP response signature did not verify"
-        status = _single_response_status(basic.children[0], expected, moment)
+        status = _single_response_status(basic.children[0], leaf_der, issuer_der, moment)
     except (Asn1Error, IndexError, StopIteration, ValueError):
         return "", "malformed OCSP response"
     if status is None:

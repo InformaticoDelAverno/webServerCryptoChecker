@@ -10,12 +10,12 @@ drafts without the client having to speak each one.
 from __future__ import annotations
 
 import os
-import socket
 from typing import List, Optional
 
 from ..tls.probe import DEFAULT_TIMEOUT
 from .initial import build_initial
 from .keys import INITIAL_SALT_V1, QuicVersion
+from .reachability import udp_socket
 
 QUIC_V1 = 0x00000001  # RFC 9000
 QUIC_V2 = 0x6B3343CF  # RFC 9369
@@ -55,7 +55,7 @@ def probe_quic_versions(
     """The QUIC versions ``host:port`` offers, from a forced Version Negotiation, or
     ``None`` when it sends none (not QUIC, or silent)."""
     initial = build_initial(os.urandom(8), os.urandom(8), sni or host, version=_FORCE_VN)
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock = udp_socket(host)
     sock.settimeout(timeout)
     try:
         sock.connect((host, port))

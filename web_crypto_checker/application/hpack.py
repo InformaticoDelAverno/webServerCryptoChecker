@@ -60,6 +60,14 @@ def _huffman_decode(data: bytes) -> str:
 # --------------------------------------------------------------------------- #
 
 
+#: RFC 7541 5.1 lets a decoder bound its integers. No index, length or table size
+#: this client meets needs more than 32 bits, which take at most five continuation
+#: octets; a longer run is an attack (each octet makes the bignum longer, so an
+#: unbounded one costs time quadratic in the block).
+_MAX_INTEGER_OCTETS = 5
+_MAX_INTEGER = (1 << 32) - 1
+
+
 def _decode_integer(data: bytes, offset: int, prefix_bits: int) -> Tuple[int, int]:
     mask = (1 << prefix_bits) - 1
     value = data[offset] & mask
@@ -67,13 +75,16 @@ def _decode_integer(data: bytes, offset: int, prefix_bits: int) -> Tuple[int, in
     if value < mask:
         return value, offset
     shift = 0
-    while True:
+    for _octet in range(_MAX_INTEGER_OCTETS):
         byte = data[offset]
         offset += 1
         value += (byte & 0x7F) << shift
         shift += 7
         if not byte & 0x80:
+            if value > _MAX_INTEGER:
+                break
             return value, offset
+    raise HpackError("integer longer than 32 bits")
 
 
 def _encode_integer(value: int, prefix_bits: int, prefix_byte: int) -> bytes:
@@ -192,6 +203,9 @@ class Decoder:
     def __init__(self, max_size: int = 4096) -> None:
         self._dynamic: List[Header] = []
         self._max_size = max_size
+        self._limit = max_size
+        """SETTINGS_HEADER_TABLE_SIZE as this client advertised it (4096, the default):
+        a table size update above it is a decoding error (RFC 7541 4.2, 6.3)."""
         self._size = 0
 
     def _entry(self, index: int) -> Header:
@@ -210,6 +224,8 @@ class Decoder:
         self._evict()
 
     def _resize(self, max_size: int) -> None:
+        if max_size > self._limit:
+            raise HpackError(f"table size {max_size} exceeds the advertised {self._limit}")
         self._max_size = max_size
         self._evict()
 

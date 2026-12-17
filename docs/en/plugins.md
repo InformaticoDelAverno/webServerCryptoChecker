@@ -55,8 +55,18 @@ The `ServerView` exposes **what was observed, and nothing that was concluded**:
 - `server.certificate()` (the leaf certificate) and `server.leaf`
 - `server.caa_records`
 - `server.assessment(key)` and `server.assessments`
+- `server.t(key, **args)`: the report's translator, in case you want the
+  evidence in the chosen language. A key that does not exist comes back as
+  itself, so a third-party plugin can ignore it and write its strings directly.
 
 There is no score, grade or verdict in there: that boundary is the point.
+
+The **built-in** plugins also translate their `NAME`, `DESCRIPTION` and
+`REMEDIATION` through an optional overlay: when the message catalogue carries
+`plg.<id>.name` / `.description` / `.remediation` (the `ID` in lower case with
+`_` instead of `-`), the report takes that translation; otherwise the plugin's
+literal. A third-party plugin needs no catalogue entry: its literals are
+published exactly as written.
 
 ## The three types
 
@@ -81,15 +91,12 @@ through the `WEB_CRYPTO_CHECKER_WEB_PLUGIN_DIR` variable, not through the form.
 
 ## The built-in ones
 
-Four ship, loaded exactly like a third-party plugin (so they are also worked
+Three ship, loaded exactly like a third-party plugin (so they are also worked
 examples):
 
 - **Client simulation**: which known clients (current browsers, Java 8/11,
   Android 5, IE8/XP…) would complete the handshake, crossing what was enumerated
   with a profile of each client. It is an observation (INFO), not a grade.
-- **Certificate lifetime**: a leaf valid for more than 398 days (the CA/Browser
-  Forum ceiling). It is a plugin because the days between two dates have to be
-  **computed**.
 - **Issuer authorisation by CAA**: a conservative heuristic (only very
   well-known CAs, and only when none of their identifiers is among the
   authorised ones), safe precisely because as an observation it cannot change
@@ -97,3 +104,7 @@ examples):
 - **Shared certificate** (`fleet`): the same certificate -- and therefore the
   same private key -- presented by more than one server in the scan. It is often
   deliberate (a load balancer), but worth surfacing. See [`plugin-fleet.md`](plugin-fleet.md).
+
+The certificate's maximum lifetime by its issue date (the CA/Browser Forum SC-081
+schedule) is no longer a plugin: the certificate assessment judges it and raises
+`CERT-VALIDITY-TOO-LONG`. It used to be reported twice, under two ids.

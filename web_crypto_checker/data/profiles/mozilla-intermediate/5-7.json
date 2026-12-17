@@ -6,7 +6,10 @@
   "reference": "Mozilla Server Side TLS guideline, machine-readable version 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.intermediate.",
   "url": "https://ssl-config.mozilla.org/guidelines/5.7.json",
   "summary": "The general-purpose profile: TLS 1.2 and 1.3, forward-secret AEAD suites only (GCM and ChaCha20-Poly1305).",
-  "notes": "Corrected to Mozilla 5.7. protocols.allow [tls1_2, tls1_3] is configurations.intermediate.tls_versions. The cipher allowlist is 5.7's exact list: the three TLS 1.3 suites (configurations.intermediate.ciphersuites) plus configurations.intermediate.ciphers.iana -- all ECDHE/DHE GCM and ChaCha20-Poly1305. FLAG: this corrects the previous file, whose summary said 'CBC allowed'; Mozilla 5.7 Intermediate has NO CBC suite (5.x dropped them), so the faithful encoding is an AEAD/forward-secret allowlist. certificate min_rsa_bits 2048 (rsa_key_size 2048), min_ec_bits 256 (certificate_curves prime256v1/secp384r1), disallow_sha1 (certificate_signatures sha256WithRSAEncryption + ecdsa-with-SHA256/384/512, no SHA-1). hsts_min_age 63072000 and ocsp_staple true are set by 5.7 but reported, not enforced.",
+  "summaries": {"es": "El perfil de uso general: TLS 1.2 y 1.3, solo suites AEAD con secreto hacia delante (GCM y ChaCha20-Poly1305)."},
+  "references": {"es": "Guía Mozilla Server Side TLS, versión legible por máquina 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.intermediate."},
+  "notes": "Corrected to Mozilla 5.7. protocols.allow [tls1_2, tls1_3] is configurations.intermediate.tls_versions. The cipher allowlist is 5.7's exact list: the three TLS 1.3 suites (configurations.intermediate.ciphersuites) plus configurations.intermediate.ciphers.iana -- all ECDHE/DHE GCM and ChaCha20-Poly1305. FLAG: this corrects the previous file, whose summary said 'CBC allowed'; Mozilla 5.7 Intermediate has NO CBC suite (5.x dropped them), so the faithful encoding is an AEAD/forward-secret allowlist. certificate min_rsa_bits 2048 (rsa_key_size 2048), min_ec_bits 256 (certificate_curves prime256v1/secp384r1), disallow_sha1 (certificate_signatures sha256WithRSAEncryption + ecdsa-with-SHA256/384/512, no SHA-1). hsts_min_age 63072000 and ocsp_staple true are set by 5.7 but reported, not enforced. certificate.allowed_key_types and allowed_signatures: configurations.intermediate.certificate_types ['ecdsa','rsa'] and certificate_signatures ['sha256WithRSAEncryption','ecdsa-with-SHA256','ecdsa-with-SHA384','ecdsa-with-SHA512'], on each leaf a client can be handed. dh.min_bits 2048: configurations.intermediate.dh_param_size 2048. vulnerabilities.forbid [critical, high] and certificate.require_valid: FLAG, our reading, not a field of 5.7. The guideline is a configuration for a correct TLS stack serving a CA-issued certificate (certificate_types, certificate_curves, certificate_signatures, maximum_certificate_lifespan 366 all describe one), and it promises what that configuration achieves. A confirmed critical or high vulnerability defeats it (Heartbleed leaks the private key the certificate rules size; CCS injection negotiates keys the cipher list never allowed), and a certificate a browser rejects (untrusted, expired, not yet valid, for another name, with a usage that forbids TLS server authentication) is not the certificate it describes. Without a trust store the validity rule is not assessed. 5.7 has no field for TLS compression or renegotiation, so neither is ruled on here (the grade caps both at C). groups.min_order_bits 256: configurations.*.ecdh_param_size 256 with tls_curves [X25519, prime256v1, secp384r1] (R4-A-01). FLAG: encoded as a minimum size, not as an allowlist of tls_curves, so a hybrid ML-KEM group 5.7 does not list (X25519MLKEM768) is not a violation; X25519 counts at 256 as 5.7 lists it at that size.",
+  "translated_notes": {"es": "Corregido a Mozilla 5.7. protocols.allow [tls1_2, tls1_3] es configurations.intermediate.tls_versions. La lista blanca de suites es la lista exacta de 5.7: las tres suites de TLS 1.3 (configurations.intermediate.ciphersuites) más configurations.intermediate.ciphers.iana, todas ECDHE/DHE GCM y ChaCha20-Poly1305. SALVEDAD: corrige el fichero anterior, cuyo resumen decía “CBC allowed”; la intermedia de Mozilla 5.7 NO tiene ninguna suite CBC (5.x las quitó), así que la codificación fiel es una lista blanca AEAD con secreto hacia delante. certificate.min_rsa_bits 2048 (rsa_key_size 2048), min_ec_bits 256 (certificate_curves prime256v1/secp384r1), disallow_sha1 (certificate_signatures sha256WithRSAEncryption y ecdsa-with-SHA256/384/512, sin SHA-1). hsts_min_age 63072000 y ocsp_staple true los fija 5.7, pero se informan, no se exigen. certificate.allowed_key_types y allowed_signatures: configurations.intermediate.certificate_types ['ecdsa','rsa'] y certificate_signatures ['sha256WithRSAEncryption','ecdsa-with-SHA256','ecdsa-with-SHA384','ecdsa-with-SHA512'], en cada hoja que puede recibir un cliente. dh.min_bits 2048: configurations.intermediate.dh_param_size 2048. vulnerabilities.forbid (crítica y alta) y certificate.require_valid: SALVEDAD, lectura propia, no un campo de 5.7. La guía es la configuración de una pila TLS correcta que sirve un certificado emitido por una autoridad (certificate_types, certificate_curves, certificate_signatures y maximum_certificate_lifespan 366 describen uno), y promete lo que esa configuración consigue. Una vulnerabilidad crítica o alta confirmada la anula (Heartbleed filtra la clave privada cuyo tamaño fijan las reglas del certificado; la inyección de CCS negocia claves que la lista de suites nunca permitió), y un certificado que un navegador rechaza (sin confianza, caducado, aún no válido, para otro nombre o con un uso que no permite autenticar un servidor TLS) no es el certificado que describe. Sin almacén de confianza, la regla de validez queda sin evaluar. 5.7 no tiene campo para la compresión TLS ni para la renegociación, así que aquí no se dicta nada de ellas (la nota limita las dos a C). groups.min_order_bits 256: configurations.*.ecdh_param_size 256 con tls_curves [X25519, prime256v1, secp384r1] (R4-A-01). SALVEDAD: se codifica como tamaño mínimo, no como lista blanca de tls_curves, así que un grupo híbrido ML-KEM que 5.7 no nombra (X25519MLKEM768) no es una infracción; X25519 cuenta como 256 porque 5.7 lo pone en ese tamaño."},
   "protocols": {
     "allow": [
       "tls1_2",
@@ -32,6 +35,29 @@
   "certificate": {
     "min_rsa_bits": 2048,
     "min_ec_bits": 256,
-    "disallow_sha1": true
+    "disallow_sha1": true,
+    "allowed_key_types": [
+      "ecdsa",
+      "rsa"
+    ],
+    "allowed_signatures": [
+      "sha256WithRSAEncryption",
+      "ecdsa-with-SHA256",
+      "ecdsa-with-SHA384",
+      "ecdsa-with-SHA512"
+    ],
+    "require_valid": true
+  },
+  "dh": {
+    "min_bits": 2048
+  },
+  "vulnerabilities": {
+    "forbid": [
+      "critical",
+      "high"
+    ]
+  },
+  "groups": {
+    "min_order_bits": 256
   }
 }

@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Optional
 
 from ..i18n import Translator
-from ..models import ScanReport
+from ..models import ScanReport, grade_sort_key
 from . import console
 from .options import RenderOptions
 
@@ -20,8 +20,10 @@ def render(report: ScanReport, t: Translator, options: Optional[RenderOptions] =
     summary = report.summary
     lines = [
         # A text report is meant for a ticket or an email, so it never carries
-        # escape sequences even when the caller asked for colour on the console.
-        console.render(report, t, replace(options, color=False)),
+        # escape sequences even when the caller asked for colour on the console --
+        # and it always carries the suggested configuration: the ticket is what the
+        # operator applies from.
+        console.render(report, t, replace(options, color=False, include_config_snippet=True)),
         "",
         t("rep.txt.summary"),
         t(
@@ -34,8 +36,11 @@ def render(report: ScanReport, t: Translator, options: Optional[RenderOptions] =
     if summary.average_score is not None:
         lines.append(t("rep.txt.average_score", score=summary.average_score))
     if summary.by_grade:
-        grades = ", ".join(f"{grade}:{count}" for grade, count in sorted(summary.by_grade.items()))
+        ordered = sorted(summary.by_grade.items(), key=lambda item: grade_sort_key(item[0]))
+        grades = ", ".join(f"{grade}:{count}" for grade, count in ordered)
         lines.append(t("rep.txt.grades", grades=grades))
     if summary.vulnerable:
         lines.append(t("rep.txt.vulnerable", n=summary.vulnerable))
+    if summary.undetermined:
+        lines.append(t("rep.txt.undetermined", n=summary.undetermined))
     return "\n".join(lines)

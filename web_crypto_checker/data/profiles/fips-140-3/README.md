@@ -1,4 +1,4 @@
-# `data/profiles/fips-140-3/` — FIPS 140-3 approved algorithms
+# `data/profiles/fips-140-3/` — FIPS 140-3
 
 **NIST**. Only FIPS-approved security functions. AES in any approved mode; NIST curves and RFC 7919 safe-prime groups; RSA/ECDSA/EdDSA signatures. Notably excludes ChaCha20-Poly1305, which has no NIST approval.
 
@@ -6,7 +6,7 @@
 
 | Fichero | Selector | Edición | ¿En vigor? |
 |---|---|---|---|
-| `annex-a.json` | `fips-140-3@annex-a` | FIPS 140-3 Annex A, with SP 800-56A Rev. 3, FIPS 186-5 and SP 800-38D | sí |
+| `annex-a.json` | `fips-140-3@annex-a` | FIPS 140-3 Annex A; SP 800-56A Rev. 3; FIPS 186-5; SP 800-38D | sí |
 
 Añadir una edición es añadir un fichero aquí; con más de una, exactamente
 una debe llevar `"current": true`.

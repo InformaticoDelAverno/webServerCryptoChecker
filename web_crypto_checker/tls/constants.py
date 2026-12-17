@@ -142,6 +142,14 @@ NAMED_GROUPS: List[NamedGroup] = [
     NamedGroup("ffdhe4096", 0x0102, 152),
     NamedGroup("ffdhe6144", 0x0103, 176),
     NamedGroup("ffdhe8192", 0x0104, 200),
+    # Brainpool (RFC 7027; RFC 8734 for their TLS 1.3 code points): BSI TR-02102-2 names
+    # them beside the NIST curves, so a server configured to it may offer nothing else.
+    NamedGroup("brainpoolP256r1", 0x001A, 128),
+    NamedGroup("brainpoolP384r1", 0x001B, 192),
+    NamedGroup("brainpoolP512r1", 0x001C, 256),
+    NamedGroup("brainpoolP256r1tls13", 0x001F, 128),
+    NamedGroup("brainpoolP384r1tls13", 0x0020, 192),
+    NamedGroup("brainpoolP512r1tls13", 0x0021, 256),
     # Deprecated small/attack-prone curves, kept so offering them is a finding.
     NamedGroup("secp192r1", 0x0013, 96),
     NamedGroup("secp224r1", 0x0015, 112),
@@ -150,6 +158,29 @@ NAMED_GROUPS: List[NamedGroup] = [
     NamedGroup("SecP256r1MLKEM768", 0x11EB, 128, post_quantum=True),
     NamedGroup("X25519Kyber768Draft00", 0x6399, 128, post_quantum=True),
 ]
+
+#: Every group a TLS 1.2 hello may offer, so a curve is never the reason a server refuses
+#: a hello whose answer is all that is read (the enumeration, the active probes): the
+#: common ones first, the deprecated and the Brainpool curves last (R6-BC-01/02).
+OFFERED_GROUP_CODES: List[int] = [
+    0x001D, 0x0017, 0x0018, 0x0019, 0x001E, 0x0100, 0x0101, 0x0102, 0x0103, 0x0104,
+    0x0015, 0x0013, 0x001A, 0x001B, 0x001C,
+]
+
+
+
+#: Why a handshake could not be completed when the server's only group is one this client
+#: offers but cannot compute (ffdhe in TLS 1.3, Brainpool): this client's limit, said as
+#: such -- the measurement is lost, never "the server refused" (R7-W-03).
+GROUP_UNCOMPUTABLE = "the server takes only a key-exchange group this client cannot compute"
+
+
+def offered_groups(first: List[int]) -> List[int]:
+    """``first``, then every other group of :data:`OFFERED_GROUP_CODES`: each probe keeps
+    its own order (a server -- and the laboratory -- tells the probes apart by it) and
+    still offers every group, so none is refused for a curve alone."""
+    return first + [code for code in OFFERED_GROUP_CODES if code not in first]
+
 
 _GROUP_BY_CODE: Dict[int, NamedGroup] = {g.code: g for g in NAMED_GROUPS}
 _GROUP_BY_NAME: Dict[str, NamedGroup] = {g.name: g for g in NAMED_GROUPS}
@@ -270,15 +301,152 @@ LEGACY_CIPHER_SUITES: Dict[int, str] = {
     0x003B: "TLS_RSA_WITH_NULL_SHA256",
 }
 
+#: IANA suite name -> the OpenSSL name that nginx's ``ssl_ciphers`` and Apache's
+#: ``SSLCipherSuite`` take. Deliberately only the well-known forward-secret AEAD
+#: suites: a suggested configuration must never name a suite this table has not
+#: verified, so anything missing here is reported in a comment, never emitted.
+#: TLS 1.3 suites are absent on purpose -- neither server restricts them through
+#: these directives.
+OPENSSL_CIPHER_NAMES: Dict[str, str] = {
+    "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256": "ECDHE-ECDSA-AES128-GCM-SHA256",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384": "ECDHE-ECDSA-AES256-GCM-SHA384",
+    "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256": "ECDHE-RSA-AES128-GCM-SHA256",
+    "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384": "ECDHE-RSA-AES256-GCM-SHA384",
+    "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256": "ECDHE-ECDSA-CHACHA20-POLY1305",
+    "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256": "ECDHE-RSA-CHACHA20-POLY1305",
+    "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256": "DHE-RSA-AES128-GCM-SHA256",
+    "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384": "DHE-RSA-AES256-GCM-SHA384",
+    "TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256": "DHE-RSA-CHACHA20-POLY1305",
+}
+
+#: Key-exchange group name as enumerated -> the name OpenSSL's group list takes
+#: (``ssl_ecdh_curve`` / ``SSLOpenSSLConfCmd Curves``). A group not listed keeps
+#: its enumerated name, which OpenSSL 3 accepts for the RFC 7919 and hybrid groups.
+OPENSSL_GROUP_NAMES: Dict[str, str] = {
+    "x25519": "X25519",
+    "x448": "X448",
+    "secp256r1": "prime256v1",
+}
+
 #: Signalling suite values, which are never negotiated as a real suite.
 SIGNALLING_SUITES: Dict[int, str] = {
     0x00FF: "TLS_EMPTY_RENEGOTIATION_INFO_SCSV",
     0x5600: "TLS_FALLBACK_SCSV",
 }
 
+def _named_block(start: int, kexes: List[str], cipher: str, macs: List[str]) -> Dict[int, str]:
+    """Consecutive IANA code points pairing each key exchange with a 128- and a 256-bit
+    variant, the way the Camellia, ARIA and SEED blocks are laid out (RFC 5932, 6209,
+    4162). ``macs`` gives the suffix of each of the two."""
+    names: Dict[int, str] = {}
+    code = start
+    for kex in kexes:
+        for bits, mac in zip(("128", "256"), macs):
+            names[code] = f"TLS_{kex}_WITH_{cipher}_{bits}_{mac}"
+            code += 1
+    return names
+
+
+def _single_block(start: int, kexes: List[str], suite: str) -> Dict[int, str]:
+    """Consecutive code points, one per key exchange, of the same cipher and MAC."""
+    return {start + offset: f"TLS_{kex}_WITH_{suite}" for offset, kex in enumerate(kexes)}
+
+
+_DH_FAMILY = ["RSA", "DH_DSS", "DH_RSA", "DHE_DSS", "DHE_RSA", "DH_anon"]
+_ECC_FAMILY = ["ECDHE_ECDSA", "ECDH_ECDSA", "ECDHE_RSA", "ECDH_RSA"]
+_GCM_FAMILY = ["RSA", "DHE_RSA", "DH_RSA", "DHE_DSS", "DH_DSS", "DH_anon", *_ECC_FAMILY]
+
+#: The rest of the IANA TLS cipher-suite registry a server can still be found
+#: negotiating: static and anonymous (EC)DH, NULL, export, IDEA, SEED, Camellia, ARIA
+#: and CCM. Offered after the main list, in batches (see ``tls.enumerate``), so a server
+#: that accepts only these is still seen -- and an anonymous or NULL suite outside the
+#: main list is not invisible. PSK, SRP, Kerberos and GOST suites need a credential this
+#: tool does not have; their code points are offered too, and one chosen is reported by
+#: its code as unrecognised.
+EXTRA_CIPHER_SUITES: Dict[int, str] = {
+    0x0007: "TLS_RSA_WITH_IDEA_CBC_SHA",
+    0x000B: "TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA",
+    0x000C: "TLS_DH_DSS_WITH_DES_CBC_SHA",
+    0x000D: "TLS_DH_DSS_WITH_3DES_EDE_CBC_SHA",
+    0x000E: "TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA",
+    0x000F: "TLS_DH_RSA_WITH_DES_CBC_SHA",
+    0x0010: "TLS_DH_RSA_WITH_3DES_EDE_CBC_SHA",
+    0x0011: "TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA",
+    0x0012: "TLS_DHE_DSS_WITH_DES_CBC_SHA",
+    0x0013: "TLS_DHE_DSS_WITH_3DES_EDE_CBC_SHA",
+    0x0017: "TLS_DH_anon_EXPORT_WITH_RC4_40_MD5",
+    0x0018: "TLS_DH_anon_WITH_RC4_128_MD5",
+    0x0019: "TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA",
+    0x001A: "TLS_DH_anon_WITH_DES_CBC_SHA",
+    0x001B: "TLS_DH_anon_WITH_3DES_EDE_CBC_SHA",
+    **_single_block(0x0030, _DH_FAMILY[1:], "AES_128_CBC_SHA"),
+    **_single_block(0x0036, _DH_FAMILY[1:], "AES_256_CBC_SHA"),
+    **_single_block(0x003E, ["DH_DSS", "DH_RSA", "DHE_DSS"], "AES_128_CBC_SHA256"),
+    **_single_block(0x0068, ["DH_DSS", "DH_RSA", "DHE_DSS"], "AES_256_CBC_SHA256"),
+    0x006D: "TLS_DH_anon_WITH_AES_256_CBC_SHA256",
+    **_named_block(0x00A0, ["DH_RSA", "DHE_DSS", "DH_DSS", "DH_anon"], "AES",
+                   ["GCM_SHA256", "GCM_SHA384"]),
+    **_single_block(0x0041, _DH_FAMILY, "CAMELLIA_128_CBC_SHA"),
+    **_single_block(0x0084, _DH_FAMILY, "CAMELLIA_256_CBC_SHA"),
+    **_single_block(0x0096, _DH_FAMILY, "SEED_CBC_SHA"),
+    **_single_block(0x00BA, _DH_FAMILY, "CAMELLIA_128_CBC_SHA256"),
+    **_single_block(0x00C0, _DH_FAMILY, "CAMELLIA_256_CBC_SHA256"),
+    0xC001: "TLS_ECDH_ECDSA_WITH_NULL_SHA",
+    0xC002: "TLS_ECDH_ECDSA_WITH_RC4_128_SHA",
+    0xC003: "TLS_ECDH_ECDSA_WITH_3DES_EDE_CBC_SHA",
+    0xC004: "TLS_ECDH_ECDSA_WITH_AES_128_CBC_SHA",
+    0xC005: "TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA",
+    0xC006: "TLS_ECDHE_ECDSA_WITH_NULL_SHA",
+    0xC00B: "TLS_ECDH_RSA_WITH_NULL_SHA",
+    0xC00C: "TLS_ECDH_RSA_WITH_RC4_128_SHA",
+    0xC00D: "TLS_ECDH_RSA_WITH_3DES_EDE_CBC_SHA",
+    0xC00E: "TLS_ECDH_RSA_WITH_AES_128_CBC_SHA",
+    0xC00F: "TLS_ECDH_RSA_WITH_AES_256_CBC_SHA",
+    0xC010: "TLS_ECDHE_RSA_WITH_NULL_SHA",
+    0xC015: "TLS_ECDH_anon_WITH_NULL_SHA",
+    0xC016: "TLS_ECDH_anon_WITH_RC4_128_SHA",
+    0xC017: "TLS_ECDH_anon_WITH_3DES_EDE_CBC_SHA",
+    0xC019: "TLS_ECDH_anon_WITH_AES_256_CBC_SHA",
+    0xC025: "TLS_ECDH_ECDSA_WITH_AES_128_CBC_SHA256",
+    0xC026: "TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA384",
+    0xC029: "TLS_ECDH_RSA_WITH_AES_128_CBC_SHA256",
+    0xC02A: "TLS_ECDH_RSA_WITH_AES_256_CBC_SHA384",
+    0xC02D: "TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256",
+    0xC02E: "TLS_ECDH_ECDSA_WITH_AES_256_GCM_SHA384",
+    0xC031: "TLS_ECDH_RSA_WITH_AES_128_GCM_SHA256",
+    0xC032: "TLS_ECDH_RSA_WITH_AES_256_GCM_SHA384",
+    **_named_block(0xC03C, [*_DH_FAMILY, *_ECC_FAMILY], "ARIA", ["CBC_SHA256", "CBC_SHA384"]),
+    **_named_block(0xC050, _GCM_FAMILY, "ARIA", ["GCM_SHA256", "GCM_SHA384"]),
+    **_named_block(0xC072, _ECC_FAMILY, "CAMELLIA", ["CBC_SHA256", "CBC_SHA384"]),
+    **_named_block(0xC07A, _GCM_FAMILY, "CAMELLIA", ["GCM_SHA256", "GCM_SHA384"]),
+    0xC09C: "TLS_RSA_WITH_AES_128_CCM",
+    0xC09D: "TLS_RSA_WITH_AES_256_CCM",
+    0xC09E: "TLS_DHE_RSA_WITH_AES_128_CCM",
+    0xC09F: "TLS_DHE_RSA_WITH_AES_256_CCM",
+    0xC0A0: "TLS_RSA_WITH_AES_128_CCM_8",
+    0xC0A1: "TLS_RSA_WITH_AES_256_CCM_8",
+    0xC0A2: "TLS_DHE_RSA_WITH_AES_128_CCM_8",
+    0xC0A3: "TLS_DHE_RSA_WITH_AES_256_CCM_8",
+    0xC0AC: "TLS_ECDHE_ECDSA_WITH_AES_128_CCM",
+    0xC0AD: "TLS_ECDHE_ECDSA_WITH_AES_256_CCM",
+    0xC0AE: "TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8",
+    0xC0AF: "TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8",
+}
+
+#: Every pre-1.3 code point the registry assigns or reserves in the ranges suites live
+#: in, minus the main list, the signalling values and NULL_WITH_NULL_NULL: what the
+#: second pass of the enumeration offers.
+EXTRA_CIPHER_CODES: List[int] = [
+    code
+    for code in [*range(0x0001, 0x0100), *range(0xC001, 0xC100), *range(0xCCA8, 0xCCAF)]
+    if code not in LEGACY_CIPHER_SUITES and code not in SIGNALLING_SUITES
+]
+
+
 _ALL_CIPHER_SUITES: Dict[int, str] = {
     **TLS13_CIPHER_SUITES,
     **LEGACY_CIPHER_SUITES,
+    **EXTRA_CIPHER_SUITES,
     **SIGNALLING_SUITES,
 }
 
@@ -309,16 +477,40 @@ def cipher_suite_tags(name: str) -> List[str]:
         tags.append("export")
     if "RC4" in upper:
         tags.append("rc4")
+    if "IDEA" in upper:
+        tags.append("idea")
     if "3DES" in upper:
         tags.append("3des")
     elif "DES_CBC" in upper or "WITH_DES" in upper:
         tags.append("des")
     if "MD5" in upper:
         tags.append("md5")
+    # A 64-bit block (3DES, single DES and DES40, IDEA, RC2, GOST 28147-89, Magma): past a few
+    # GiB under one key, a birthday collision of ciphertext blocks leaks plaintext (Sweet32,
+    # CVE-2016-2183). Informational: each cipher scores through its own tag.
+    if any(cipher in upper for cipher in ("3DES", "_DES", "IDEA", "RC2", "28147", "MAGMA")):
+        tags.append("block-64")
     if "CBC" in upper:
         tags.append("cbc")
     if aead:
         tags.append("aead")
+    # CCM with an 8-byte tag. RFC 8447 section 8: "CCM_8 cipher suites are not marked as
+    # 'Recommended'", for their "significantly truncated authentication tag" (the IANA
+    # registry has every one at N, TLS_AES_128_CCM_8_SHA256 included); NIST SP 800-52r2
+    # 3.3.1.1 lists them as acceptable but says "Prefer CCM over CCM_8". So: acceptable.
+    if "CCM_8" in upper:
+        tags.append("ccm8")
+    # Static finite-field DH (DH_RSA, DH_DSS): the same DH secret in every connection,
+    # the precondition of Raccoon. Informational, like pfs; it scores through
+    # no-forward-secrecy.
+    if "_DH_RSA_" in upper or "_DH_DSS_" in upper:
+        tags.append("static-dh")
+    # Static RSA key transport: the client encrypts the premaster secret with PKCS#1 v1.5
+    # under the server's certificate key (RFC 5246 7.4.7.1). SP 800-131A Rev. 2 Table 5:
+    # "After December 31, 2023, the use of PKCS1-v 1_5 padding scheme is disallowed".
+    # Informational, like static-dh: it scores through no-forward-secrecy.
+    if upper.startswith(("TLS_RSA_WITH_", "TLS_RSA_EXPORT", "TLS_RSA_PSK_")):
+        tags.append("rsa-kx")
     tags.append("pfs" if forward_secret else "no-forward-secrecy")
     # A trailing "_SHA" (not _SHA256/384/512) is an HMAC-SHA1 MAC.
     if upper.endswith("_SHA") and not is_tls13:

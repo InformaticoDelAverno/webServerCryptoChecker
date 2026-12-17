@@ -32,6 +32,7 @@ _NONE = frozenset({"n", "none", "ninguna"})
 _DEFAULT_PORT = 443
 _DEFAULT_TIMEOUT = 10
 _DEFAULT_CONCURRENCY = 1
+_DEFAULT_RETRIES = 1
 
 
 # --------------------------------------------------------------------------- #
@@ -69,6 +70,31 @@ def _ask_int(ask: Ask, emit: Emit, t: Translator, prompt: str, default: int) -> 
             emit(t("ui.int_retry"))
 
 
+def _ask_choice(
+    ask: Ask,
+    emit: Emit,
+    t: Translator,
+    prompt: str,
+    options: Sequence[str],
+    *,
+    default: str,
+) -> str:
+    """Single choice among numbered options. Returns the chosen label."""
+    emit(prompt)
+    for i, opt in enumerate(options, 1):
+        emit(f"  {i}) {opt}")
+    while True:
+        raw = ask(t("ui.choice_prompt", label=default)).strip().lower()
+        if not raw:
+            return default
+        if raw.isascii() and raw.isdigit() and 1 <= int(raw) <= len(options):
+            return options[int(raw) - 1]
+        for opt in options:
+            if raw == opt.lower():
+                return opt
+        emit(t("ui.choice_bad", n=len(options)))
+
+
 def _ask_multi(
     ask: Ask,
     emit: Emit,
@@ -95,7 +121,7 @@ def _ask_multi(
         picked: List[str] = []
         ok = True
         for tok in raw.replace(" ", "").split(","):
-            if tok.isdigit() and 1 <= int(tok) <= len(options):
+            if tok.isascii() and tok.isdigit() and 1 <= int(tok) <= len(options):
                 choice = options[int(tok) - 1]
                 if choice not in picked:
                     picked.append(choice)
@@ -140,50 +166,108 @@ def run_wizard(
     emit(t("wiz.default_hint"))
     emit("")
 
-    # 1. Targets -----------------------------------------------------------
-    emit(t("wiz.sec_targets"))
-    hosts = _ask_text(ask, t("wiz.target_prompt"), default="")
-    targets = hosts.split() if hosts else []
-    argv.extend(targets)
+    # 0. What this run does ------------------------------------------------
+    # First, because it decides which of the questions below even apply. The two
+    # jobs are not variants of one another: a re-judgement reads reports that are
+    # already on disk and opens no connection, so a target, --file, a timeout, a
+    # retry, an active probe or a trust store has nothing to act on -- and
+    # --reanalyse together with a target, --file or --history is a command the CLI
+    # rejects outright (exit 2), which is the one thing the wizard must never be
+    # able to build.
+    emit(t("wiz.mode_lead"))
+    modes = [t("wiz.mode_scan"), t("wiz.mode_reanalyse")]
+    mode = _ask_choice(ask, emit, t, t("wiz.mode_prompt"), modes, default=modes[0])
+    reanalysing = mode == modes[1]
 
-    inventory = _ask_text(ask, t("wiz.inventory_prompt"), default="")
-    if inventory:
-        argv += ["-f", inventory]
-
-    if not targets and not inventory:
-        emit(t("wiz.no_target_hint"))
-        hosts = _ask_text(ask, t("wiz.target_reprompt"), default="")
-        if hosts:
-            targets = hosts.split()
-            argv[:0] = targets  # positionals go first
-        else:
-            emit(t("wiz.cancelled_no_target"))
+    if reanalysing:
+        # 1a. Saved reports -------------------------------------------------
+        emit("")
+        emit(t("wiz.sec_reanalyse"))
+        saved: List[str] = []
+        while True:
+            # The prompt already carries its own colon, so it is asked directly
+            # rather than through _ask_text, which appends one.
+            line = ask(t("wiz.reanalyse_prompt") + " ").strip()
+            if not line:
+                break
+            saved.append(line)
+        if not saved:
+            emit(t("wiz.reanalyse_none"))
             return None
+        for path in saved:
+            argv += ["--reanalyse", path]
+        # The policy is the whole point of re-judging, so the one place it can be
+        # swapped is asked here rather than in the scanning section, which a
+        # re-judgement never reaches.
+        policy_file = _ask_text(ask, t("wiz.config_prompt"), default="")
+        if policy_file:
+            argv += ["--config", policy_file]
+    else:
+        # 1b. Targets -------------------------------------------------------
+        emit("")
+        emit(t("wiz.sec_targets"))
+        hosts = _ask_text(ask, t("wiz.target_prompt"), default="")
+        targets = hosts.split() if hosts else []
+        argv.extend(targets)
 
-    sni = _ask_text(ask, t("wiz.sni_prompt"), default="")
-    if sni:
-        argv += ["--sni", sni]
+        inventory = _ask_text(ask, t("wiz.inventory_prompt"), default="")
+        if inventory:
+            argv += ["-f", inventory]
 
-    port = _ask_int(ask, emit, t, t("wiz.port_prompt"), _DEFAULT_PORT)
-    if port != _DEFAULT_PORT:
-        argv += ["-p", str(port)]
+        if not targets and not inventory:
+            emit(t("wiz.no_target_hint"))
+            hosts = _ask_text(ask, t("wiz.target_reprompt"), default="")
+            if hosts:
+                targets = hosts.split()
+                argv[:0] = targets  # positionals go first
+            else:
+                emit(t("wiz.cancelled_no_target"))
+                return None
+
+        sni = _ask_text(ask, t("wiz.sni_prompt"), default="")
+        if sni:
+            argv += ["--sni", sni]
+
+        port = _ask_int(ask, emit, t, t("wiz.port_prompt"), _DEFAULT_PORT)
+        if port != _DEFAULT_PORT:
+            argv += ["-p", str(port)]
 
     # 2. Profiles ----------------------------------------------------------
+    # Two distinct decisions: what is *evaluated* (measured and shown in the
+    # report) and what is *required* (a subset of the evaluated set that, if any
+    # target fails it, makes the whole run exit 1). Evaluation defaults to all;
+    # requiring is opt-in.
     emit("")
     emit(t("wiz.sec_profiles"))
     emit(t("wiz.profiles_intro"))
     if profile_ids:
         emit("")
-        chosen = _ask_multi(
+        emit(t("wiz.evaluate_lead"))
+        chosen_profiles = _ask_multi(
             ask,
             emit,
             t,
             t("wiz.evaluate_prompt"),
             [_option(pid) for pid in profile_ids],
-            default_all=False,
+            default_all=True,
         )
-        for option in chosen:
+        for option in chosen_profiles:
             argv += ["--profile", option.split()[0]]
+
+        if chosen_profiles:
+            emit("")
+            emit(t("wiz.require_lead"))
+            if _ask_yes_no(ask, emit, t, t("wiz.require_gate"), default=False):
+                required = _ask_multi(
+                    ask,
+                    emit,
+                    t,
+                    t("wiz.require_prompt"),
+                    chosen_profiles,
+                    default_all=False,
+                )
+                for option in required:
+                    argv += ["--require-profile", option.split()[0]]
 
     # 3. Output ------------------------------------------------------------
     emit("")
@@ -204,8 +288,22 @@ def run_wizard(
         path = _ask_text(ask, t("wiz.output_path_prompt"), default="report")
         argv += ["-o", path]
 
+    fail_on = _ask_choice(
+        ask,
+        emit,
+        t,
+        t("wiz.fail_on_prompt"),
+        ["never", "critical", "high", "medium", "low", "info"],
+        default="never",
+    )
+    if fail_on != "never":
+        argv += ["--fail-on", fail_on]
+
     # 4. Scanning ----------------------------------------------------------
-    if _ask_yes_no(ask, emit, t, t("wiz.scanning_gate"), default=False):
+    # Every knob in here acts on a connection being opened, so a re-judgement --
+    # which opens none -- is never asked about them. (Its one live neighbour, the
+    # policy file, was asked in section 1a, where it does apply.)
+    if not reanalysing and _ask_yes_no(ask, emit, t, t("wiz.scanning_gate"), default=False):
         emit("")
         emit(t("wiz.sec_scanning"))
         timeout = _ask_int(ask, emit, t, t("wiz.timeout_prompt"), _DEFAULT_TIMEOUT)
@@ -214,9 +312,17 @@ def run_wizard(
         concurrency = _ask_int(ask, emit, t, t("wiz.concurrency_prompt"), _DEFAULT_CONCURRENCY)
         if concurrency != _DEFAULT_CONCURRENCY:
             argv += ["-c", str(concurrency)]
+        retries = _ask_int(ask, emit, t, t("wiz.retries_prompt"), _DEFAULT_RETRIES)
+        if retries != _DEFAULT_RETRIES:
+            argv += ["--retries", str(retries)]
+        config = _ask_text(ask, t("wiz.config_prompt"), default="")
+        if config:
+            argv += ["--config", config]
 
     # 5. Trust store -------------------------------------------------------
-    if _ask_yes_no(ask, emit, t, t("wiz.trust_gate"), default=False):
+    # The trust decision is taken while a chain is being verified against a live
+    # handshake; a saved report already carries the verdict it was given.
+    if not reanalysing and _ask_yes_no(ask, emit, t, t("wiz.trust_gate"), default=False):
         emit("")
         emit(t("wiz.sec_trust"))
         if _ask_yes_no(ask, emit, t, t("wiz.no_trust_gate"), default=False):
@@ -227,18 +333,26 @@ def run_wizard(
                 argv += ["--ca-bundle", ca_bundle]
 
     # 6. Active probes -----------------------------------------------------
-    emit("")
-    emit(t("wiz.active_warning"))
-    if _ask_yes_no(ask, emit, t, t("wiz.active_gate"), default=False):
-        argv += ["--active"]
+    # A crafted probe is a packet on the wire. There is no wire here.
+    if not reanalysing:
+        emit("")
+        emit(t("wiz.active_warning"))
+        if _ask_yes_no(ask, emit, t, t("wiz.active_gate"), default=False):
+            argv += ["--active"]
 
     # 7. History / compare -------------------------------------------------
+    # The comparison works on both jobs -- a re-judgement against the report it
+    # re-judges is the pairing the feature exists for. The history does not: an
+    # entry written by a run that measured nothing would join the series as though
+    # a scan had happened, and the CLI refuses the combination outright, so the
+    # question is not even asked.
     if _ask_yes_no(ask, emit, t, t("wiz.history_gate"), default=False):
         emit("")
         emit(t("wiz.sec_history"))
-        history_path = _ask_text(ask, t("wiz.history_prompt"), default="")
-        if history_path:
-            argv += ["--history", history_path]
+        if not reanalysing:
+            history_path = _ask_text(ask, t("wiz.history_prompt"), default="")
+            if history_path:
+                argv += ["--history", history_path]
         compare_path = _ask_text(ask, t("wiz.compare_prompt"), default="")
         if compare_path:
             argv += ["--compare", compare_path]
@@ -251,7 +365,31 @@ def run_wizard(
         if plugin_dir:
             argv += ["--plugin-dir", plugin_dir]
 
-    # 9. Show and offer to run --------------------------------------------
+    # 9. Presentation ------------------------------------------------------
+    if _ask_yes_no(ask, emit, t, t("wiz.presentation_gate"), default=False):
+        emit("")
+        emit(t("wiz.sec_presentation"))
+        pres_flags = [
+            ("--summary-only", "wiz.pres_summary_only"),
+            ("--notes", "wiz.pres_notes"),
+            ("--no-color", "wiz.pres_no_color"),
+            ("--verbose", "wiz.pres_verbose"),
+            ("--quiet", "wiz.pres_quiet"),
+            ("--no-config-suggestions", "wiz.pres_no_config"),
+        ]
+        pres_labels = [f"{flag}  ({t(key)})" for flag, key in pres_flags]
+        picked = _ask_multi(
+            ask,
+            emit,
+            t,
+            t("wiz.presentation_pick"),
+            pres_labels,
+            default_all=False,
+        )
+        for option in picked:
+            argv += [option.split()[0]]
+
+    # 10. Show and offer to run -------------------------------------------
     # The wizard's language travels into the command it builds: without this, a
     # wizard run with --lang es would assemble a command whose reports come out
     # in whatever the machine's locale says on any machine it is later run on.

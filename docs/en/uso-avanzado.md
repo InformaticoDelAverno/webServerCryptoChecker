@@ -32,25 +32,31 @@ web-crypto-checker -f inventario.txt --compare base.json
 ```
 Changes since the baseline:
   example.com:443@192.0.2.10: regressed, grade A -> C
-  example.com:443@192.0.2.10: NEW finding HTTP-MIXED-ACTIVE
-  example.com:443@192.0.2.10: NEW vulnerability SWEET32
-  example.com:443@192.0.2.10: now offers cipher TLS_RSA_WITH_3DES_EDE_CBC_SHA
-  example.com:443@192.0.2.10: no longer offers protocol TLS 1.3
+  example.com:443@192.0.2.10: new finding Active mixed content over http:// (HTTP-MIXED-ACTIVE)
+  example.com:443@192.0.2.10: new vulnerability Sweet32 (64-bit block cipher) (SWEET32)
+  example.com:443@192.0.2.10: now offers cipher suite TLS_RSA_WITH_3DES_EDE_CBC_SHA
+  example.com:443@192.0.2.10: no longer offers protocol version TLS 1.3
   example.com:443@192.0.2.10: certificate changed 4f2a… -> 9b71…
 ```
 
 It reports, for each endpoint (keyed by `host:port@address`):
 
 - **Grade movement**, saying whether it improved or got worse.
-- **New and resolved findings and vulnerabilities**, by **identifier**, not by
-  text: a finding that reappears is not mistaken for a new one, and rewording a
-  message does not muddy the comparison.
+- **New and resolved findings and vulnerabilities**, compared by **identifier**,
+  not by text: a finding that reappears is not mistaken for a new one, and
+  rewording a message does not muddy the comparison. Each line names the finding
+  by its title in the report's language, with the identifier in brackets.
 - **Algorithms added and withdrawn**, by class (protocol, cipher…).
 - **The leaf certificate's fingerprint changing**: on a server nobody reissued, a
   new fingerprint is a reason to stop and find out why. It earns a line, but it is
   **not** a regression by itself.
 - **New endpoints** (`new endpoint`) and **endpoints that were in the baseline and
   no longer appear** (`gone from the scan`).
+
+Every one of those sentences comes from the message catalogue, so the comparison
+reads in the report's language; the finding identifiers, host names and algorithm
+names are **data** and travel as they are, and an algorithm class is named
+("cipher suite") rather than keyed ("cipher").
 
 A **new** finding or vulnerability marks the comparison as a **regression**; a grade
 that drops does too. The comparison is done over the JSON, so the baseline can be a
@@ -75,11 +81,12 @@ web-audit:
 `--compare` answers "what changed since that report". What it cannot answer is
 "since when has this been the case", because a baseline is a single point.
 `--history` accumulates each scan into a file — one JSON line per endpoint and run —
-and, when it finishes, shows the **grade series** of every endpoint in the current
-scan ([`history.py`](../../web_crypto_checker/history.py)):
+without printing anything, and `--history-report` shows the **grade series** of every
+endpoint in the current scan and how the estate moved
+([`history.py`](../../web_crypto_checker/history.py)):
 
 ```bash
-web-crypto-checker -f inventario.txt --history historico.jsonl
+web-crypto-checker -f inventario.txt --history historico.jsonl --history-report
 ```
 
 ```
@@ -96,6 +103,55 @@ score, verdict and vulnerability count — to draw the trend without dragging th
 report along. `--history` and `--compare` are cousins: use the first to watch the
 whole fleet's drift over time, and the second for the exact diff against one specific
 point.
+
+### Reanalysis: the policy change, on its own
+
+Both `--compare` and `--history` measure the **server** moving. Neither answers
+the question that arrives the day a CVE lands or a rule changes: *was the estate
+still passing, under the new rule, exactly as it stood?* That calls for judging
+again, not for looking again. And it can be done, because the JSON report does
+not only record the verdicts: it records **the raw observations** they were made
+from -- which versions were offered, which suites, which groups, which
+certificate, which headers, which DNS -- and that is all the raw material needed.
+
+```bash
+# No network, no permission to scan, no maintenance window
+web-crypto-checker --reanalyse march-audit.json --format html -o today
+
+# Set against itself: today versus the verdict recorded back then
+web-crypto-checker --reanalyse march.json --compare march.json
+```
+
+The second form is what earns the feature. On one side, what today's policy makes
+of those observations; on the other, the verdict of the day. What moves between
+the two **is the policy change**, because the server -- frozen in the file --
+cannot have moved.
+
+Two things a reanalysed report always says, and they are why it can be used in an
+audit at all:
+
+- **Where it came from and when it was really scanned.** The console, text and
+  HTML reports open with it, and the JSON carries it in `reanalysed_from`. A
+  report dated today over observations from six months ago, with nothing saying
+  so, is a lie in the shape of a report.
+- **What it could not recalculate.** When the observation a judgement needs is
+  absent, that judgement comes out marked *not reassessed*, never as "clean". The
+  [`--active`](#active-probes---active) probes are the clear case: Heartbleed,
+  CCS injection, ROBOT and renegotiation are answered by a crafted handshake,
+  never by a file, so the reanalysis carries forward exactly what the original
+  scan measured and, when it measured nothing, warns that the silence means
+  nothing. A reanalysis that came out better than reality by keeping quiet about
+  what it lacks would be worse than not having the feature.
+
+An unknown `schema_version` is refused, saying which ones this build reads (`1.0`,
+`1.1`, `1.2`, `1.3`, `1.4`, `1.5`, `1.6` and `1.7`): a document that cannot be read in full is not judged in part. And a
+certificate is judged **at the instant it was observed**, not today, so the
+passing of time does not get mixed into the one thing being measured.
+
+Inside the repository this also closes a door that was open:
+`tests/policy-corpus/` keeps real reports
+and the verdict today's policy makes of each, so an edit to
+`data/algorithms.json` can no longer flip verdicts in silence.
 
 ---
 
@@ -266,15 +322,31 @@ What it adds ([`scanner.py`](../../web_crypto_checker/scanner.py),
 [`tls/active.py`](../../web_crypto_checker/tls/active.py),
 [`tls/robot.py`](../../web_crypto_checker/tls/robot.py)):
 
-- **Heartbleed** (CVE-2014-0160) and **CCS injection** (CVE-2014-0224).
+- **Heartbleed** (CVE-2014-0160) and **CCS injection** (CVE-2014-0224), in each
+  version ≤ TLS 1.2 the server accepts and with the suites it accepted there, the
+  best first (the record and hello versions are those of that version).
 - The **active ROBOT oracle** (CVE-2017-13099), which confirms the static-RSA
-  Bleichenbacher surface the passive detection only suspects.
+  Bleichenbacher surface the passive detection only suspects: it offers every
+  `TLS_RSA_*` suite enumerated in each version, with that version's premaster, and
+  also tries the paper's "shortened" flow, without ChangeCipherSpec or Finished.
 - **Client-initiated renegotiation**: insecure (CVE-2009-3555) if the server does
   not require the secure mode, or worth a low-severity notice (CVE-2011-1473) if it
   accepts it at all.
 - The **real revocation query** (OCSP/CRL): with `--active`, the tool does not just
   read what the certificate *announces* about revocation but **asks** the OCSP
   responder and downloads the CRL to learn whether the leaf is actually revoked.
+  The OCSP staple is read with or without `--active`. Without it, every format
+  says revocation was not queried: the JSON with the `revocation` code in
+  `not_checked`, SARIF in `notChecked`, OpenMetrics with
+  `…_scan_revocation_checked` at 0 and the CSV with `not_checked` (or
+  `stapled:<status>` when there was a staple) in the `revocation` column.
+
+The probes run **before** the grade is computed, so what they confirm already
+counts in it: a confirmed Heartbleed, CCS injection, ROBOT or insecure
+renegotiation leaves the grade at **F** and the verdict at `insecure`
+(`active_vulnerability_confirmed`). Without `--active`, every human-readable
+format says at the top that they were not sent: what only they detect is **not
+checked**, not clean.
 
 > ⚠️ Scanning a server that is not yours can be illegal without permission, and
 > these probes are offensive. Use `--active` **only** against servers you are
@@ -301,7 +373,18 @@ web-crypto-checker example.com --no-trust
 system does not know: without it they would come out as *untrusted* for a reason that
 has nothing to do with their cryptographic posture. `--no-trust` disables the trust
 check entirely — useful when you only care about versions, suites and groups, or when
-the target is a lab server with a deliberately mismatched certificate.
+the target is a lab server with a deliberately mismatched certificate. Without it
+neither `CERT-UNTRUSTED` nor the `certificate_invalid` cap it brings is evaluated,
+so the grade can be higher than the certificate deserves; the reports say so at
+the top, and the JSON keeps it in `trust_validation` (`off`; `empty` if the store
+has no usable roots, `bundle` with `--ca-bundle`, `system` with the system's).
+
+With the system store, a **self-signed** leaf reaches no root: it is
+`CERT-UNTRUSTED` and the grade, `F`. If the self-signed certificate is in your
+`--ca-bundle`, or with `--no-trust`, only the `self_signed` cap remains (**C**).
+The path is built by name and signature among the certificates the server
+presents, in any order and without the extras (RFC 8446 4.4.2); a chain out of
+order gives the `CERT-CHAIN-ORDER` remark, not a rejection.
 
 When the presented chain does not reach a trusted root but may only be **missing an
 intermediate**, the tool **fetches it via AIA** (the certificate's own `caIssuers`

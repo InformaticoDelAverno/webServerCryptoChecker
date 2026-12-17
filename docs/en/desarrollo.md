@@ -87,6 +87,7 @@ Design rules worth respecting:
 |---|---|---|---|
 | Combined (unit + lab) | `.coveragerc`, `fail_under = 100` | How much of the code *some* test runs | **100 %** |
 | The lab e2e alone | `tools/e2e_floor.py` | How much runs **against real TLS servers** | **~98 %** (a per-module ratchet) |
+| What the policy decides | `tools/policy_corpus.py` | Which **verdicts** `data/algorithms.json` produces over complete servers | One record per endpoint, which only changes on purpose |
 
 ### The first: 100 %, without a single exclusion
 
@@ -174,8 +175,33 @@ completion, hostile and malformed endpoints for the error handling, a QUIC respo
 built with the tool's own crypto, captured DNSSEC fixtures. The detail of each piece
 is in the lab README.
 
+The legs that run the tool inside the lab networks (DNS, DNSSEC, fake root) use the image
+`lab/e2e-python/`: `python:3.12-slim` with `coverage==7.15.3` installed inside, so that it loads its
+C tracer. Before the first scan the sweep checks that the host and the image both have that tracer
+(`coverage debug sys` says "CTracer: available") and fails if not: the pure-Python one is five to
+six times slower and once took the job past its three hours. In CI the sweep runs in seven parallel
+parts (`coverage:lab`, matrix `PARTE`; `E2E_PARTE=K/N` and `E2E_CORTES` in `lab/e2e.sh`), each
+uploads `cobertura/.coverage.barrido-K` and `coverage:lab-gates` requires all of them before it
+measures.
+
 The integration tests (`tests/test_lab.py`) are **skipped** if the lab is not up, so
 the usual CI gate (no Docker) is unaffected.
+
+#### The scenario catalogue
+
+On top of that, `lab/catalogo.json` catalogues about a hundred **real scenarios**
+(`lab/escenarios/`): servers (nginx, Apache httpd, Caddy, HAProxy, Traefik, Envoy,
+Tomcat, Node, Go, Python, lighttpd), TLS libraries (OpenSSL 1.0.1f to 3.5, LibreSSL,
+GnuTLS, wolfSSL, Mbed TLS, Botan, rustls), the Mozilla profiles, certificate, chain
+and header variants, retired protocols and suites, and old versions with their real
+`Server` header. Each scenario says why it exists and carries its **expected** result,
+checked against the scan; `lab/CATALOGO.md` is generated from it
+(`tools/lab_catalogo.py --escribir`) and explains why each grade comes out.
+`tests/test_lab_catalogo.py` always ties catalogue, compose, CI and manual together,
+and with the scenarios up scans each one and compares. Those marked `pendiente_motor`
+carry the correct result the engine does not give yet and count as expected failures.
+In CI each group is a job (`lab:escenarios`, in parallel) and `coverage:lab-gates`
+merges their coverage with the sweep's before both floors.
 
 ## That a line runs does not mean anyone is watching it
 
@@ -228,6 +254,81 @@ only get shorter**, and the gate fails the moment a new one appears or one on th
 becomes killed (the list would no longer be true). Each survivor is additionally
 pinned by a real assertion in the `tests/test_mut_*.py`, each verified by applying the
 exact mutation with fresh bytecode.
+
+## The policy is code too: the corpus
+
+There is a third question neither coverage nor mutation answers.
+`web_crypto_checker/data/algorithms.json` is the tool's **opinion** -- what is
+recommended, what is weak, what caps a grade -- and it is a data file, so it is
+neither executed nor mutated. Until now it could be edited and **nothing checked
+the consequence**: a threshold moved by one line could flip dozens of verdicts
+across a whole estate with the entire suite green, because no test held an
+opinion about a complete server.
+
+`tests/policy-corpus/` holds one. It keeps
+real JSON reports -- a modern server, a weak one, a broken one, an unreachable
+one and one written by an older schema -- and `expected.json` records, per file
+and per endpoint, the score, the grade, the verdict, the findings, the
+vulnerabilities, the conformance of every profile and what the reanalysis
+declared it could not reassess. `tools/policy_corpus.py` judges them again with
+the product's own `--reanalyse` -- not a copy -- and, when the policy no longer
+decides what is on record, it says **which verdict moved and in which case**:
+
+```bash
+python3 tools/policy_corpus.py            # check; exit 1 if something moved
+python3 tools/policy_corpus.py --update   # accept what the policy says now
+```
+
+```
+The policy no longer decides what is on record:
+  modern.json / modern.example:443@203.0.113.10: grade 'A' -> 'B'
+  weak.json / weak.example:443@203.0.113.11: new finding CIPHER-INSECURE
+```
+
+It is a ratchet like the other two: the **reports** are never regenerated (they
+are dated evidence; regenerating them with today's code would make them track the
+code), only the record is re-pinned, and with a reason in the commit message.
+`tests/test_policy_corpus.py` runs the same check inside the suite, so it does not
+depend on anybody remembering.
+
+## Lookups: proven absent or not measured
+
+Every DNS, HTTP or TLS lookup whose result feeds a finding, a profile, the grade,
+`--compare` or the formats, and how it tells "proven absent" from "could not tell". The
+second is never absence: it is not measured (the `unmeasured` label, said in every format)
+and the scan incomplete. `tests/test_query_table.py` walks this table: every function
+exists, every label has its text, and every label the scanner can leave unmeasured is here.
+
+| Lookup | Function | Feeds | Proven absent | Could not tell | Not measured |
+|---|---|---|---|---|---|
+| TLS versions | `tls.enumerate.enumerate_endpoint` | grade, profiles, compare | an alert, or a close while the control question still answers | the server stopped answering, a deadline, a cancellation | `protocol` |
+| Cipher suites | `tls.enumerate.enumerate_endpoint` | grade, profiles, vulnerabilities | as for the versions | as for the versions | `ciphers` |
+| SSL 2.0 | `tls.sslv2.probe_sslv2` | DROWN, grade | the server does not speak SSL 2.0 | a cut or a deadline | `sslv2` |
+| Certificate | `scanner._retrieve_certificate` | certificate class, CERT-* | — | it did not arrive, a chain or extension this tool could not read (R4-01), or a server whose only group this client cannot compute (ffdhe in TLS 1.3) | `certificate` |
+| Alternate certificate | `scanner._retrieve_alternate_chain` | CERT-ALTERNATE-* | the server has no other key type | a cut or a deadline | `alternate_certificate` |
+| Key-exchange groups | `tls.groups.enumerate_groups` | grade, GROUP-*, profiles | a refusal while the control question answers | a cut or a deadline | `groups` |
+| Signatures | `tls.signatures.enumerate_signature_algorithms` | grade, SIGNATURE-*, profiles | a refusal while the control question answers | a cut or a deadline | `signatures` |
+| TLS features (renegotiation, EMS, stapled OCSP…) | `scanner._probe_address` | TLS-* findings, profiles | the server's answer | a cut or a deadline, or a hello refused when the enumeration's were accepted (R7-W-01) | `feature` |
+| TLS compression | `tls.features.detect_tls_compression` | CRIME, cap, profiles | the server picks null | a cut or a deadline, or a hello refused when the enumeration's were accepted | `compression` |
+| Active probes | `scanner._run_active_probes` | Heartbleed, CCS, ROBOT, renegotiation | the server's answer to the probe | a cut or any deadline (the address's, the connection's, a cancellation): R4-B-01 | `active` |
+| HTTP layer | `http_layer.check_http` | HTTP-*, profiles with HSTS | an HTTP response | no response (also a server whose only group is one this client cannot compute, such as Brainpool; one that prefers Brainpool but has another is asked again without it), or one that is not HTTP | `http` |
+| WebSocket | `application.websocket.check_websocket` | WS-* | the upgrade's answer | a cut or a deadline | `websocket` |
+| SSE | `application.sse.check_sse` | SSE-* | the answer | a cut or a deadline | `sse` |
+| HTTP/2 | `application.http2.check_http2` | HTTP2-* | ALPN without h2 | a cut or a deadline | `http2` |
+| gRPC | `application.grpc.check_grpc` | gRPC | an answer that is not gRPC | a cut or a deadline | `grpc` |
+| mTLS | `application.mtls.check_mtls` | mTLS | the server asks for no certificate | a cut or a deadline | `mtls` |
+| HTTP/3 (QUIC) | `quic.reachability.probe_http3` | HTTP/3 | no QUIC answer to a packet that was sent | the packet could not be sent | `http3` |
+| CAA | `dns.check_caa` | CAA, CAA-NOT-DNSSEC, inventory | NOERROR with no CAA, or NXDOMAIN | SERVFAIL, REFUSED, a timeout, a malformed answer; or a DNSSEC proof that got no answer | `caa` |
+| HTTPS/SVCB | `dns.check_https` | advertised ALPN and ECH | NOERROR with no record, or NXDOMAIN | as for CAA | `https_record` |
+| TLSA (DANE) | `dns.check_dane` | DANE-* | NOERROR with no TLSA, or NXDOMAIN (and its DNSSEC denial) | as for CAA | `dane` |
+| Negotiation | `scanner._scan_address` | grade, TLS-NOTHING-NEGOTIATED | the server does not speak TLS (NOT-TLS) | it answered in TLS and refused every hello offered: never "not supported" alone (R6-BC-02) | `negotiation` |
+| Trust store | `scanner._build_and_complete_chain` | CERT-UNTRUSTED, grade | — | the store has no usable root (no system store; a named `--ca-bundle` that cannot be used is a usage error) | `trust` |
+| Intermediate by AIA | `scanner._fetch_issuer` | CERT-UNTRUSTED | one of the caIssuers URLs answered (2xx) | no usable URL answered (ldap://, an HTTP error, a malformed chunked body, the network), or the URLs past the first 4 were skipped | `aia` |
+| Revocation (OCSP, CRL) | `scanner._ask_revocation` | CERT-REVOKED, CERT-REVOCATION-UNKNOWN (leaf or intermediate, of the default chain and of the alternate: CERT-ALTERNATE-*) | an authentic answer: "good" only when the lists cover every reason (RFC 5280 6.3.3); a stale, forged or out-of-scope one is CERT-REVOCATION-UNKNOWN and the next URL is tried | no URL of the leaf or of an intermediate could be fetched (the first 4 per kind, 24 fetches per address) | `revocation` |
+| Addresses with --dns-server | `dns.lookup_addresses` | the targets | NOERROR with no address (a target error) | an A or AAAA query that failed: an error entry "some addresses could not be looked up" | — |
+| Iterative resolver | `resolver._query` | the DNSSEC proof | NOERROR or NXDOMAIN | SERVFAIL or REFUSED: the next server is asked | — |
+| DNSSEC proof | `dnssec.validate_records` | *-NOT-DNSSEC | a broken chain: `False` | a record with no answer: `None`, and its lookup (caa, https_record, dane) not measured | — |
+| Port 80 redirect | `http_layer.check_cleartext_redirect` | HTTP-NO-HTTPS-REDIRECT | port 80 answers HTTP without redirecting | nothing answers on 80: nothing is claimed (no finding); a closed or filtered port is "no cleartext service" | — |
 
 ## Running the tests
 
@@ -301,12 +402,46 @@ Four things the system guarantees, with a test that fails if you break them:
 Create `reporting/my_format.py` with a `render` function and register it in `FORMATS`
 and `EXTENSIONS` of
 [`reporting/__init__.py`](../../web_crypto_checker/reporting/__init__.py). There are
-two signatures on purpose: the **human** formats (`console`, `text`, `html`) take
-`(report, translator)` and render in the scanner's language; the **machine** formats
-(`json`, `csv`, `sarif`, `inventory`, `openmetrics`) take `(report)` and keep their
-keys and values in English, because they are a contract for other tools, not prose for
-people. The contract tests in `tests/test_reporting.py` pick the new format up
+two signatures on purpose: the **human** formats (`console`, `text`, `html` and the
+`inventory` document) take `(report, translator)` and render in the scanner's
+language; the **machine** formats (`json`, `csv`, `sarif`, `inventory-csv`,
+`openmetrics`) take `(report)` and keep their keys and enumerated values (grade,
+verdict, severity, ids) in English, because they are a contract for other tools. The
+titles, descriptions and remediations they carry come already translated in the
+model (the assessment writes them in the requested language), so they come out in
+that language in these formats too. The contract tests in `tests/test_reporting.py` pick the new format up
 automatically and require that none says anything different about the same scan.
+
+## Raising an error that can be translated
+
+A library module -- the target parser, the policy loader -- **does not compose the
+complaint in prose**. It does not know who will read it, or in what language, or
+whether anybody will; and a sentence built there also ends up being the only handle
+a caller has on the error, which forces it to match text. So it raises a
+`TranslatableError` (in [`i18n.py`](../../web_crypto_checker/i18n.py)) carrying **a
+catalogue key and the data** that fills it:
+
+```python
+raise TargetError(
+    "err.target.port_range", f"port out of range in '{spec}': {port}", spec=spec, port=port
+)
+```
+
+- `key` is the error's stable identity: `except TargetError as exc: if exc.key ==
+  "err.target.port_range": ...`, without looking at the sentence.
+- `fields` is the data (called that, not `args`, because `BaseException` owns that
+  name and coerces whatever is assigned to it into a tuple).
+- The second argument is the English text, kept as a fallback: `str(exc)` returns
+  it, so somebody using the package as a library without building a translator
+  still reads a sentence, and so does a traceback.
+
+Whoever prints it picks the language with `translator.error(exc)`, which looks the
+key up in the catalogue and, failing that (or for an exception from somewhere
+else), returns `str(exc)`. The new key goes in
+[`messages.py`](../../web_crypto_checker/messages.py) under the `err.` prefix, in
+both languages; `tests/test_i18n.py` requires it, and `tests/test_targets.py` and
+`tests/test_policy.py` walk every raise site to check that the key exists and fills
+the same way in both.
 
 ## Style
 
@@ -324,15 +459,16 @@ genuinely checks).
 ## Continuous integration
 
 `.gitlab-ci.yml` has three stages — `test`, `lint`, `package`
-— and eight jobs:
+— and nine jobs:
 
 | Job | What it does |
 |---|---|
-| `tests` | The full suite with coverage, `fail_under = 100` |
+| `tests` | The full suite, with no coverage measurement |
 | `tests:python3.9` | The same suite on the oldest supported interpreter |
 | `coverage:gates` | The ratchets: `.coveragerc` with no exclusions, the e2e floor and the mutation baseline, and the gate itself. It costs seconds and runs **on every push** |
+| `coverage:unit` | The figure for the **unit tests alone**, with no lab, against `fail_under = 100`. It is the only job that fails when the unit suite stops exercising a path: the combined figure from `coverage:lab` stays at 100 because the lab covers it. Runs **on every push**; locally, `make coverage-unit` |
 | `coverage:mutation` | The whole-package mutation testing against its baseline |
-| `coverage:lab` | Brings up the lab and takes **both** measurements (the combined 100 % and the e2e floor); it is many containers, so it runs by hand or on a schedule. It shares its script with `make ci-lab` via `lab/ci-lab.sh` |
+| `coverage:lab` | Brings up the lab and runs the e2e sweep in **seven parallel parts** (matrix `PARTE`, at most an hour each); each part leaves its `.coverage.barrido-K` for `coverage:lab-gates`, which measures the combined 100 % and the e2e floor. It is many containers, so it runs by hand or on a schedule. It shares its script with `make ci-lab` via `lab/ci-lab.sh` (without `E2E_PARTE`, the whole sweep and the combined figure in one job) |
 | `lint` | `ruff` + `mypy` |
 | `package` | Builds the wheel and sdist and checks the console script |
 | `release:dist` | The public distribution, packaged by `tools/release.py`, which is **outside** the covered code (so it does not enter the 100 % gate) |

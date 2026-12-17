@@ -23,6 +23,12 @@ TAG_GENERALIZED_TIME = 0x18
 #: Tag class of a context-specific tag (the ``[n]`` in an ASN.1 module).
 CLASS_CONTEXT = 2
 
+#: The deepest nesting a structure may have. An X.509 certificate, an OCSP response
+#: or a CRL is a dozen levels deep at most; the limit stops a hostile structure from
+#: exhausting the stack (thousands of nested SEQUENCEs in 20 KB) or multiplying the
+#: memory each level copies (a megabyte nested a thousand times is a gigabyte).
+MAX_DEPTH = 32
+
 
 class Asn1Error(Exception):
     """A DER structure could not be parsed."""
@@ -48,7 +54,7 @@ class Node:
 
 def parse(data: bytes) -> Node:
     """Parse the first TLV in ``data`` and return it."""
-    node, _end = _parse_tlv(data, 0)
+    node, _end = _parse_tlv(data, 0, 0)
     return node
 
 
@@ -67,7 +73,9 @@ def _read_length(data: bytes, pos: int) -> Tuple[int, int]:
     return int.from_bytes(data[pos : pos + count], "big"), pos + count
 
 
-def _parse_tlv(data: bytes, pos: int) -> Tuple[Node, int]:
+def _parse_tlv(data: bytes, pos: int, depth: int) -> Tuple[Node, int]:
+    if depth > MAX_DEPTH:
+        raise Asn1Error(f"nested deeper than {MAX_DEPTH} levels")
     if pos >= len(data):
         raise Asn1Error("truncated: no tag byte")
     start = pos
@@ -87,7 +95,7 @@ def _parse_tlv(data: bytes, pos: int) -> Tuple[Node, int]:
     if constructed:
         child_pos = pos
         while child_pos < end:
-            child, child_pos = _parse_tlv(data, child_pos)
+            child, child_pos = _parse_tlv(data, child_pos, depth + 1)
             children.append(child)
 
     node = Node(

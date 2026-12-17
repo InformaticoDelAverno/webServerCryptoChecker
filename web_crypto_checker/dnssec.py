@@ -11,10 +11,11 @@ doubt fails closed: an unverifiable chain reports *not validated*, never *valida
 from __future__ import annotations
 
 import hashlib
-import socket
+import os
 import struct
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
+from . import dnswire
 from .crypto import ec, ecdsa, ed25519, rsa
 
 TYPE_DS = 43
@@ -42,10 +43,16 @@ _ECDSA = {13: (ec.P256, "sha256"), 14: (ec.P384, "sha384")}
 _ED25519 = 15
 _DS_DIGESTS = {2: hashlib.sha256, 4: hashlib.sha384}
 _MAX_ZONES = 12  # a sanity bound on the delegation depth walked
+_MAX_NSEC3_ITERATIONS = 100  # RFC 9276 3.2: a higher count is treated as insecure
 
 
 class _ChainError(Exception):
     """Anything that stops the chain being proven; caught and reported as not validated."""
+
+
+class _FetchError(_ChainError):
+    """A record the proof needs got no answer at all (a timeout, every resolver failing):
+    nothing was learnt about the chain, so it is not "not validated" but "not known"."""
 
 
 def _read_name(message: bytes, offset: int) -> Tuple[List[bytes], int]:
@@ -271,21 +278,26 @@ def _ds_anchor(owner: List[bytes], ds_rdatas: List[bytes]) -> Callable[[bytes], 
 
 def validate_tlsa(
     host: str, port: int, now: int, fetch: Callable[[str, int], Optional[bytes]]
-) -> bool:
+) -> Optional[bool]:
     """Whether the TLSA record for ``_<port>._tcp.<host>`` is authenticated by DNSSEC to the
-    IANA root key. Fails closed: any gap in the chain returns ``False``."""
+    IANA root key. Fails closed: any gap in the chain returns ``False``; ``None`` when a
+    record the proof needs got no answer (see :func:`validate_records`)."""
     return validate_records(f"_{port}._tcp.{host}", TYPE_TLSA, now, fetch)
 
 
 def validate_records(
     owner: str, rtype: int, now: int, fetch: Callable[[str, int], Optional[bytes]]
-) -> bool:
+) -> Optional[bool]:
     """Whether the RRset of ``rtype`` at ``owner`` is authenticated by DNSSEC to the IANA
     root key -- the RRSIG verifies under DNSKEYs whose chain of DS records walks up to a
     hardcoded root anchor. Fails closed: any gap returns ``False``, so a caller may treat
-    ``True`` as "these records are genuine" and anything else as "not proven"."""
+    ``True`` as "these records are genuine" and anything else as "not proven". ``None``
+    when a record the proof needs got no answer at all: that is not a broken chain but
+    one nobody could look at, and the caller says it was not measured."""
     try:
         return _validate_rrset(owner, rtype, now, fetch)
+    except _FetchError:
+        return None
     except (_ChainError, struct.error, IndexError, ValueError):
         return False
 
@@ -295,7 +307,7 @@ def _fetch_records(
 ) -> List[_Record]:
     response = fetch(name, rtype)
     if response is None:
-        raise _ChainError(f"no response for {name}/{rtype}")
+        raise _FetchError(f"no response for {name}/{rtype}")
     return _parse_answers(response)
 
 
@@ -464,6 +476,10 @@ def _covers(owner: bytes, target: bytes, next_owner: bytes) -> bool:
 def _denies_tlsa(qname: List[bytes], records: List[_Nsec3]) -> bool:
     """Whether the NSEC3 set proves no TLSA exists at ``qname`` (RFC 5155 8)."""
     salt, iterations = records[0].salt, records[0].iterations
+    if iterations > _MAX_NSEC3_ITERATIONS:
+        # RFC 9276 3.2: refuse a high iteration count rather than spend the work, so a zone
+        # signed by an attacker cannot burn validator CPU by inflating the hashing per query.
+        raise _ChainError("NSEC3 iteration count too high")
     owners = {record.owner_hash for record in records}
     query_hash = _nsec3_hash(qname, salt, iterations)
     for record in records:  # NODATA: the name exists but carries no TLSA (nor a CNAME)
@@ -557,12 +573,14 @@ def _denies_tlsa_nsec(
 
 def validate_denial(
     host: str, port: int, now: int, fetch: Callable[[str, int], Optional[bytes]]
-) -> bool:
+) -> Optional[bool]:
     """Whether DNSSEC authentically proves that ``_<port>._tcp.<host>`` has no TLSA record
     (an NSEC3 or NSEC denial validated to the root). ``True`` means DANE is genuinely not
     configured, not merely unseen. Fails closed: any gap returns ``False``."""
     try:
         return _validate_denial(host, port, now, fetch)
+    except _FetchError:
+        return None
     except (_ChainError, struct.error, IndexError, ValueError):
         return False
 
@@ -572,7 +590,7 @@ def _validate_denial(
 ) -> bool:
     response = fetch(f"_{port}._tcp.{host}", TYPE_TLSA)
     if response is None:
-        raise _ChainError("no response")
+        raise _FetchError("no response")
     answers, authority = _parse_answer_and_authority(response)
     if any(record.rtype == TYPE_TLSA for record in answers):
         return False  # a TLSA is present -- this is not a denial
@@ -616,47 +634,59 @@ def _denial_zone_keys(
 _PUBLIC_RESOLVERS = ["1.1.1.1", "8.8.8.8"]
 
 
+def _transaction_id() -> bytes:
+    """A fresh, unpredictable 16-bit DNS query ID (RFC 5452 4.4), to resist off-path forgery."""
+    return os.urandom(2)
+
+
 def _build_query(name: str, rtype: int) -> bytes:
-    labels = _canonical_name([part.encode() for part in name.split(".") if part])
-    header = b"\x2b\x2b" + struct.pack(">H", 0x0110) + struct.pack(">HHHH", 1, 0, 0, 1)
-    question = labels + struct.pack(">HH", rtype, 1)
+    question = dnswire.encode_name(name) + struct.pack(">HH", rtype, 1)
+    header = _transaction_id() + struct.pack(">H", 0x0110) + struct.pack(">HHHH", 1, 0, 0, 1)
     opt = b"\x00" + struct.pack(">HHIH", _TYPE_OPT, 4096, 0x00008000, 0)  # EDNS0, DO bit
     return header + question + opt
 
 
-def _query(name: str, rtype: int, resolvers: List[str], timeout: float) -> Optional[bytes]:
-    packet = _build_query(name, rtype)
+Resolver = Union[str, Tuple[str, int]]
+
+
+def _query(
+    name: str, rtype: int, resolvers: List[Resolver], timeout: float, vet: bool = False
+) -> Optional[bytes]:
+    try:
+        packet = _build_query(name, rtype)
+    except dnswire.DnsNameError:
+        return None
     for resolver in resolvers:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.settimeout(timeout)
-            sock.sendto(packet, (resolver, 53))
-            response = sock.recv(4096)
-        except OSError:
-            continue
-        finally:
-            sock.close()
-        # Take the first usable answer: not truncated, and carrying either NOERROR or NXDOMAIN.
-        # NXDOMAIN (rcode 3) is a legitimate authenticated denial of existence -- the NSEC/NSEC3
-        # proof that a name (e.g. a _<port>._tcp TLSA) genuinely does not exist -- which
-        # validate_denial must see; treating it as an error would leave every absence unprovable.
-        # A real resolver error (SERVFAIL, REFUSED, ...) is skipped for the next resolver.
-        if len(response) >= 12 and not response[2] & 0x02 and (response[3] & 0x0F) in (0, 3):
+        server = dnswire.parse_server(resolver) if isinstance(resolver, str) else resolver
+        response, _error = dnswire.exchange(server, packet, timeout, vet=vet)
+        # Take the first usable answer: ``exchange`` has already checked that it echoes the
+        # query's transaction ID and question (RFC 5452 4.3 -- anything else is a spoofed or
+        # stale datagram) and fetched it whole over TCP if it was truncated. It must carry
+        # either NOERROR or NXDOMAIN. NXDOMAIN (rcode 3) is a legitimate authenticated denial
+        # of existence -- the NSEC/NSEC3 proof that a name (e.g. a _<port>._tcp TLSA) genuinely
+        # does not exist -- which validate_denial must see; treating it as an error would leave
+        # every absence unprovable. A real resolver error (SERVFAIL, REFUSED, ...) is skipped
+        # for the next.
+        if response is not None and (response[3] & 0x0F) in (0, 3):
             return response
     return None
 
 
 def live_fetch(
-    timeout: float, system_resolver: Optional[str], include_public: bool = True
+    timeout: float,
+    system_resolver: Optional[Resolver],
+    include_public: bool = True,
+    vet: bool = False,
 ) -> Callable[[str, int], Optional[bytes]]:
     """A record fetcher over UDP, trying the system resolver first then, unless
     ``include_public`` is False, public ones. The resolver is transport only -- every
-    signature is verified here against the root key."""
-    resolvers = [system_resolver] if system_resolver else []
+    signature is verified here against the root key. ``vet`` subjects the resolver to
+    the deployment's restriction (one a request named, not the system's own)."""
+    resolvers: List[Resolver] = [system_resolver] if system_resolver else []
     if include_public:
-        resolvers = resolvers + _PUBLIC_RESOLVERS
+        resolvers = resolvers + list(_PUBLIC_RESOLVERS)
 
     def fetch(name: str, rtype: int) -> Optional[bytes]:
-        return _query(name, rtype, resolvers, timeout)
+        return _query(name, rtype, resolvers, timeout, vet)
 
     return fetch

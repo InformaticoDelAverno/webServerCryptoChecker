@@ -47,7 +47,7 @@ def check(fleet: Any) -> Any:
         if len(names) < 2:
             continue  # the same address scanned twice is not a shared certificate
         for server in sharing:
-            peers = [name for name in names if name != server.target]
+            peers = ", ".join(name for name in names if name != server.target)
             found.append(
                 ForTarget(
                     target=server.target,
@@ -57,7 +57,10 @@ def check(fleet: Any) -> Any:
                         title=NAME,
                         description=DESCRIPTION,
                         remediation=REMEDIATION,
-                        items=[fingerprint, "also presented by: " + ", ".join(peers)],
+                        items=[
+                            fingerprint,
+                            fleet.t("plg.shared_certificate.also_presented_by", peers=peers),
+                        ],
                     ),
                 )
             )

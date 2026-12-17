@@ -2,8 +2,9 @@
 
 A TLS 1.3 server sends its certificate -- and everything after -- encrypted, so
 a cleartext probe cannot see it. This offers all three mandatory cipher suites
-(AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305) over an X25519 key share and runs
-whichever the server picks, on its SHA-256 or SHA-384 key schedule. It decrypts
+(AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305) over X25519, P-256 and P-384 key
+shares -- P-521 and X448 after a HelloRetryRequest -- and runs whichever the
+server picks, on its SHA-256 or SHA-384 key schedule. It decrypts
 the server flight and either pulls the certificate out or completes the handshake
 (client Finished plus application keys) to send one HTTP request and read the
 response headers.
@@ -18,7 +19,9 @@ import socket
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
+from .. import netio
 from ..crypto import aesgcm, chacha, ec, hkdf
+from ..crypto.x448 import x448, x448_base
 from ..crypto.x25519 import x25519, x25519_base
 from .constants import (
     CONTENT_TYPE_ALERT,
@@ -28,25 +31,56 @@ from .constants import (
     EXT_ALPN,
     EXT_KEY_SHARE,
     EXT_STATUS_REQUEST,
+    GROUP_UNCOMPUTABLE,
     HANDSHAKE_TYPE_CERTIFICATE,
     HANDSHAKE_TYPE_SERVER_HELLO,
     PROTOCOL_VERSIONS,
     alert_description,
 )
 from .messages import build_client_hello, parse_server_hello, read_handshake
-from .probe import DEFAULT_TIMEOUT, Connect, _recv_exact
+from .probe import (
+    DEFAULT_TIMEOUT,
+    FLIGHT_TOO_LARGE,
+    MAX_FLIGHT_BYTES,
+    MAX_FLIGHT_RECORDS,
+    Connect,
+    _recv_exact,
+)
 from .wire import Reader, TlsError
 
 _TLS13 = PROTOCOL_VERSIONS[0]
 _X25519 = 0x001D
 _SECP256R1 = 0x0017
 _SECP384R1 = 0x0018
-#: The NIST curves offered alongside X25519 on every 1.3 probe, by their supported_groups code.
-_NIST_CURVES = {_SECP256R1: ec.P256, _SECP384R1: ec.P384}
+_SECP521R1 = 0x0019
+_X448 = 0x001E
+#: The NIST curves the 1.3 probes can complete, by their supported_groups code.
+_NIST_CURVES = {_SECP256R1: ec.P256, _SECP384R1: ec.P384, _SECP521R1: ec.P521}
 #: Every group the 1.3 probes offer a key share for, so a server that does not do X25519 (a
 #: FIPS deployment restricted to the NIST curves) still finds a common group without a retry.
-_GROUPS = [_X25519, _SECP256R1, _SECP384R1]
-_SIGNATURE_SCHEMES = [0x0804, 0x0805, 0x0806, 0x0401, 0x0403, 0x0503, 0x0807]
+_KEY_SHARE_GROUPS = [_X25519, _SECP256R1, _SECP384R1]
+#: Groups offered without a key share: a server whose only group is one of these answers with
+#: a HelloRetryRequest naming it (RFC 8446 4.1.4), and the client asks again, on a new
+#: connection, with a key share for that group alone. P-521 and X448 cost a slow key in pure
+#: Python, so they are generated only for the server that wants them.
+_RETRY_GROUPS = [_SECP521R1, _X448]
+_GROUPS = _KEY_SHARE_GROUPS + _RETRY_GROUPS
+#: Groups offered last that this client cannot compute -- ffdhe2048-8192 and the TLS 1.3
+#: Brainpool curves (R7-W-03): a server whose only group is one of them names it in a
+#: HelloRetryRequest, and that is said as this client's limit, not as the server refusing.
+#: A server that names one while it has another is asked again without them.
+_UNCOMPUTABLE_GROUPS = [0x0100, 0x0101, 0x0102, 0x0103, 0x0104, 0x001F, 0x0020, 0x0021]
+#: How _negotiate reports a HelloRetryRequest, followed by the group it asked for.
+_RETRY = "hello retry request for group "
+#: The signature schemes every 1.3 probe offers. The last five (ecdsa_secp521r1_sha512, ed448 and
+#: the three rsa_pss_pss_*) come after the rest so they change nothing for a server that already
+#: had a match, and are there for the one that has no other: a P-521, Ed448 or RSA-PSS-key
+#: certificate. Without them such a server refuses the handshake, and its certificate and HTTP
+#: layer were never read (RFC 8446 4.2.3: the server must pick from this list).
+_SIGNATURE_SCHEMES = [
+    0x0804, 0x0805, 0x0806, 0x0401, 0x0403, 0x0503, 0x0807,
+    0x0603, 0x0808, 0x0809, 0x080A, 0x080B,
+]
 _HANDSHAKE_TYPE_FINISHED = 20
 _HANDSHAKE_TYPE_ENCRYPTED_EXTENSIONS = 8
 _HANDSHAKE_TYPE_CERTIFICATE_REQUEST = 13
@@ -178,30 +212,41 @@ def _server_key_share(extension: Optional[bytes]) -> Optional[Tuple[int, bytes]]
         return None
 
 
-def _key_exchange() -> Tuple[Dict[int, object], List[Tuple[int, bytes]]]:
-    """Ephemeral private keys keyed by group, and the ``(group, public)`` key shares to offer for
-    every group the client supports -- X25519 and the NIST curves P-256/P-384 -- so a server that
-    does not speak X25519 still finds a common group in the first flight (no HelloRetryRequest)."""
-    x_private = os.urandom(32)
-    privates: Dict[int, object] = {_X25519: x_private}
-    shares: List[Tuple[int, bytes]] = [(_X25519, x25519_base(x_private))]
-    for group, curve in _NIST_CURVES.items():
-        scalar, point = ec.generate_keypair(curve)
-        privates[group] = scalar
-        shares.append((group, ec.encode_public(curve, point)))
+def _key_exchange(
+    groups: Optional[List[int]] = None,
+) -> Tuple[Dict[int, object], List[Tuple[int, bytes]]]:
+    """Ephemeral private keys keyed by group, and the ``(group, public)`` key shares to offer:
+    for X25519 and the NIST curves P-256/P-384 by default -- so a server that does not speak
+    X25519 still finds a common group in the first flight --, or for ``groups``."""
+    privates: Dict[int, object] = {}
+    shares: List[Tuple[int, bytes]] = []
+    for group in groups or _KEY_SHARE_GROUPS:
+        if group in (_X25519, _X448):
+            size, base = (32, x25519_base) if group == _X25519 else (56, x448_base)
+            private = os.urandom(size)
+            privates[group] = private
+            shares.append((group, base(private)))
+        else:
+            curve = _NIST_CURVES[group]
+            scalar, point = ec.generate_keypair(curve)
+            privates[group] = scalar
+            shares.append((group, ec.encode_public(curve, point)))
     return privates, shares
 
 
 def _derive_shared(group: int, private: object, server_public: bytes) -> Optional[bytes]:
     """The ECDHE shared secret for the group the server selected, or ``None`` if it is one the
     client did not offer a usable private for, or the peer's share is not a valid point."""
-    if group == _X25519:
+    if group in (_X25519, _X448):
         assert isinstance(private, bytes)
-        shared = x25519(private, server_public)
+        function, size = (x25519, 32) if group == _X25519 else (x448, 56)
+        if len(server_public) != size:
+            return None
+        shared = function(private, server_public)
         # RFC 8446 7.4.2 / RFC 7748 6.1: a low-order server share yields an all-zero shared
         # secret, which a client MUST reject -- otherwise keys derive from an attacker-known
         # (fully predictable) value. ec.ecdh_shared already rejects the NIST analogue.
-        return None if shared == bytes(32) else shared
+        return None if shared == bytes(size) else shared
     curve = _NIST_CURVES.get(group)
     if curve is None:
         return None
@@ -236,6 +281,8 @@ def _negotiate(
         return None, f"malformed ServerHello: {exc}"
     if server_hello.negotiated_version != 0x0304:
         return None, "the server did not negotiate TLS 1.3"
+    if server_hello.is_hello_retry_request:
+        return None, f"{_RETRY}{server_hello.selected_group}"
     cipher = _CIPHERS.get(server_hello.cipher_suite)
     if cipher is None:
         return None, "the server did not select an offered cipher suite"
@@ -287,7 +334,11 @@ def _read_server_flight(
     """Read and decrypt the server flight up to and including its Finished."""
     buffer = b""
     sequence = 0
+    records = 0
     while not _has_finished(buffer):
+        records += 1
+        if records > MAX_FLIGHT_RECORDS or len(buffer) > MAX_FLIGHT_BYTES:
+            return b"", FLIGHT_TOO_LARGE
         record = _read_record(sock)
         if record is None:
             return b"", "connection closed or truncated during the TLS 1.3 handshake"
@@ -345,6 +396,56 @@ def _extract_certificate(buffer: bytes) -> Tuple[List[bytes], Optional[bytes]]:
     return [], None
 
 
+def _open_session(
+    host: str, port: int, sni: str, timeout: float, connect: Optional[Connect],
+    signature_schemes: Optional[List[int]] = None, **hello_kwargs: object,
+) -> Tuple[Optional[socket.socket], Optional[_Negotiated], bytes, Optional[str]]:
+    """Connect, send a ClientHello and read the ServerHello: ``(sock, negotiated, hello,
+    error)``, the socket whenever one was opened, for the caller to close.
+
+    A HelloRetryRequest for P-521 or X448 -- the groups offered without a key share -- is
+    answered by asking again on a new connection with a key share for that group alone, so a
+    server whose only group it is completes the handshake like any other.
+    """
+    opener: Connect = connect if connect is not None else netio.connect
+    groups: Optional[List[int]] = None
+    offered = _GROUPS + _UNCOMPUTABLE_GROUPS
+    while True:
+        privates, shares = _key_exchange(groups)
+        hello = build_client_hello(
+            _TLS13, _OFFERED, server_name=sni, groups=offered,
+            signature_schemes=signature_schemes or _SIGNATURE_SCHEMES,
+            key_shares=shares,
+            **hello_kwargs,  # type: ignore[arg-type]
+        )
+        try:
+            sock = opener((host, port), timeout)
+        except OSError as exc:
+            return None, None, hello, f"connection failed: {exc}"
+        try:
+            sock.settimeout(timeout)
+            sock.sendall(hello)
+            negotiated, error = _negotiate(sock, hello[5:], privates)
+        except OSError as exc:
+            return sock, None, hello, f"network error: {exc}"
+        asked = error[len(_RETRY):] if error and error.startswith(_RETRY) else ""
+        if groups is None and asked.isdigit() and int(asked) in _RETRY_GROUPS:
+            sock.close()
+            groups = [int(asked)]
+            continue
+        if asked.isdigit() and int(asked) in _UNCOMPUTABLE_GROUPS and offered != _GROUPS:
+            sock.close()
+            offered = list(_GROUPS)  # ask again with only what this client can compute
+            continue
+        if asked:
+            error = "the server asked for a key-exchange group the client cannot use"
+        elif error is not None and error.startswith("server sent an alert") \
+                and offered == _GROUPS:
+            # It named a group this client cannot compute, and refused every other one.
+            error = GROUP_UNCOMPUTABLE
+        return sock, negotiated, hello, error
+
+
 def _server_flight(
     host: str, port: int, sni: str, timeout: float,
     signature_schemes: Optional[List[int]] = None, connect: Optional[Connect] = None,
@@ -360,22 +461,12 @@ def _server_flight(
     the connection (direct, or a STARTTLS upgrade), so the probe reaches a mail service
     behind STARTTLS, not only an implicit-TLS port.
     """
-    privates, shares = _key_exchange()
-    hello = build_client_hello(
-        _TLS13, _OFFERED, server_name=sni, groups=_GROUPS,
-        signature_schemes=signature_schemes or _SIGNATURE_SCHEMES,
-        key_shares=shares,
-        **hello_kwargs,  # type: ignore[arg-type]
+    sock, negotiated, _hello, error = _open_session(
+        host, port, sni, timeout, connect, signature_schemes, **hello_kwargs
     )
-    opener: Connect = connect if connect is not None else socket.create_connection
+    if sock is None:
+        return b"", error
     try:
-        sock = opener((host, port), timeout)
-    except OSError as exc:
-        return b"", f"connection failed: {exc}"
-    try:
-        sock.settimeout(timeout)
-        sock.sendall(hello)
-        negotiated, error = _negotiate(sock, hello[5:], privates)
         if error is not None:
             return b"", error
         assert negotiated is not None
@@ -408,6 +499,35 @@ def retrieve_tls13_certificate(
     return certificates, stapled, None
 
 
+_HANDSHAKE_TYPE_CERTIFICATE_VERIFY = 15
+
+
+def _certificate_verify_scheme(flight: bytes) -> Optional[int]:
+    """The SignatureScheme of the flight's CertificateVerify (RFC 8446 4.4.3), or None."""
+    position = 0
+    while position + 4 <= len(flight):
+        length = int.from_bytes(flight[position + 1 : position + 4], "big")
+        if flight[position] == _HANDSHAKE_TYPE_CERTIFICATE_VERIFY and length >= 2:
+            return int.from_bytes(flight[position + 4 : position + 6], "big")
+        position += 4 + length
+    return None
+
+
+def signs_with(
+    host: str, port: int, sni: str, scheme: int, timeout: float = DEFAULT_TIMEOUT,
+    connect: Optional[Connect] = None,
+) -> bool:
+    """Whether the server, offered only ``scheme``, signs its CertificateVerify with it.
+
+    A ServerHello alone does not answer that: some servers (rustls, Botan, Mbed TLS, LibreSSL,
+    Java's JSSE) accept the hello whatever scheme is offered and sign with one of their own,
+    or fail later. Only the CertificateVerify itself says which scheme the key signed with.
+    """
+    flight, error = _server_flight(host, port, sni, timeout, signature_schemes=[scheme],
+                                   connect=connect)
+    return error is None and _certificate_verify_scheme(flight) == scheme
+
+
 def _flight_has_certificate_request(flight: bytes) -> bool:
     """Whether the server flight carries a CertificateRequest (RFC 8446 4.3.2)."""
     position = 0
@@ -430,7 +550,9 @@ def _certificate_request_context(flight: bytes) -> bytes:
             break
         if flight[position] == _HANDSHAKE_TYPE_CERTIFICATE_REQUEST:
             body = flight[position + 4 : position + 4 + length]
-            return body[1 : 1 + body[0]]
+            # An empty (malformed) CertificateRequest has no context to echo: an empty one,
+            # rather than an IndexError that would cost the whole measurement.
+            return body[1 : 1 + body[0]] if body else b""
         position += 4 + length
     return b""
 
@@ -501,20 +623,10 @@ def probe_client_certificate(
     was requested but enforcement could not be determined (or was not requested).
     ``connect`` opens the connection (direct, or a STARTTLS upgrade).
     """
-    privates, shares = _key_exchange()
-    hello = build_client_hello(
-        _TLS13, _OFFERED, server_name=sni, groups=_GROUPS,
-        signature_schemes=_SIGNATURE_SCHEMES, key_shares=shares,
-    )
-    opener: Connect = connect if connect is not None else socket.create_connection
+    sock, negotiated, hello, error = _open_session(host, port, sni, timeout, connect)
+    if sock is None:
+        return None, None, error
     try:
-        sock = opener((host, port), timeout)
-    except OSError as exc:
-        return None, None, f"connection failed: {exc}"
-    try:
-        sock.settimeout(timeout)
-        sock.sendall(hello)
-        negotiated, error = _negotiate(sock, hello[5:], privates)
         if error is not None:
             return None, None, error
         assert negotiated is not None
@@ -601,21 +713,12 @@ def probe_early_data(
 ) -> Tuple[Optional[bool], Optional[str]]:
     """Whether a TLS 1.3 server offers 0-RTT early data, read from its NewSessionTicket.
     ``connect`` opens the connection (direct, or a STARTTLS upgrade)."""
-    privates, shares = _key_exchange()
-    hello = build_client_hello(
-        _TLS13, _OFFERED, server_name=sni, groups=_GROUPS,
-        signature_schemes=_SIGNATURE_SCHEMES, key_shares=shares,
-        alpn=["http/1.1"],
+    sock, negotiated, hello, error = _open_session(
+        host, port, sni, timeout, connect, alpn=["http/1.1"]
     )
-    opener: Connect = connect if connect is not None else socket.create_connection
+    if sock is None:
+        return None, error
     try:
-        sock = opener((host, port), timeout)
-    except OSError as exc:
-        return None, f"connection failed: {exc}"
-    try:
-        sock.settimeout(timeout)
-        sock.sendall(hello)
-        negotiated, error = _negotiate(sock, hello[5:], privates)
         if error is not None:
             return None, error
         assert negotiated is not None
@@ -657,21 +760,10 @@ def exchange_over_tls13(
     protocol like HTTP/2 needs. ``connect`` opens the connection (direct, or a
     STARTTLS upgrade), so the exchange reaches a mail service.
     """
-    privates, shares = _key_exchange()
-    hello = build_client_hello(
-        _TLS13, _OFFERED, server_name=sni, groups=_GROUPS,
-        signature_schemes=_SIGNATURE_SCHEMES, key_shares=shares,
-        alpn=alpn,
-    )
-    opener: Connect = connect if connect is not None else socket.create_connection
+    sock, negotiated, hello, error = _open_session(host, port, sni, timeout, connect, alpn=alpn)
+    if sock is None:
+        return None, b"", error
     try:
-        sock = opener((host, port), timeout)
-    except OSError as exc:
-        return None, b"", f"connection failed: {exc}"
-    try:
-        sock.settimeout(timeout)
-        sock.sendall(hello)
-        negotiated, error = _negotiate(sock, hello[5:], privates)
         if error is not None:
             return None, b"", error
         assert negotiated is not None
@@ -718,10 +810,21 @@ def _complete_handshake(
         client_hello_handshake + negotiated.server_hello + flight
     ).digest()
 
-    finished = _finished_message(client_hs, transcript, cipher)
+    # A server that asks for a client certificate (gnutls-serv does by default, as does any
+    # optional mTLS) must get a Certificate message before the Finished, empty when there is
+    # none to give (RFC 8446 4.4.2); without it the server answers decode_error and the
+    # connection never carries a byte of HTTP. The Finished covers it; the application
+    # secrets do not (they stop at the server's Finished, RFC 8446 7.1).
+    certificate = b""
+    if _flight_has_certificate_request(flight):
+        certificate = _empty_certificate_message(_certificate_request_context(flight))
+    client_transcript = cipher.hashmod(
+        client_hello_handshake + negotiated.server_hello + flight + certificate
+    ).digest()
+    finished = _finished_message(client_hs, client_transcript, cipher)
     client_key, client_iv = _keys(client_hs, cipher)
     sock.sendall(_CLIENT_CHANGE_CIPHER_SPEC)
-    finished_inner = finished + bytes([CONTENT_TYPE_HANDSHAKE])
+    finished_inner = certificate + finished + bytes([CONTENT_TYPE_HANDSHAKE])
     sock.sendall(_encrypt_record(cipher, client_key, client_iv, 0, finished_inner))
 
     master_secret = _master_secret(handshake_secret, cipher)
@@ -785,6 +888,15 @@ def _exchange(
             sequence, header, fragment,
         )
         sequence += 1
+        if decrypted is not None and decrypted[0] == CONTENT_TYPE_ALERT:
+            body = decrypted[1]
+            if response or body[:1] != b"\x02" or body[1:2] == b"\x00":
+                # A close_notify or a warning: the server closed. Before a byte of the reply
+                # that is an empty reply -- nothing measured --, never a refusal.
+                break
+            # A fatal alert before a byte of the reply (a client certificate it requires,
+            # say): an error to report, not an empty reply.
+            return response, f"alert {body[1]} before the reply"
         if decrypted is not None and decrypted[0] == CONTENT_TYPE_APPLICATION_DATA:
             response += decrypted[1]
             if is_complete(response):

@@ -31,9 +31,19 @@ services:
       # Optional: a PEM bundle of roots to validate chains against. Mount it below
       # and point this at the in-container path (else the system store is used).
       WEB_CRYPTO_CHECKER_WEB_CA_BUNDLE: "${WEB_CRYPTO_CHECKER_WEB_CA_BUNDLE:-}"
-    # Your own trust bundle or detection plugins enter by volumes, like the CLI.
-    # Uncomment and add WEB_CRYPTO_CHECKER_WEB_PLUGIN_DIR above as needed:
+      # 1 = do not validate certificate chains at all (the CLI's --no-trust).
+      WEB_CRYPTO_CHECKER_WEB_NO_TRUST: "${WEB_CRYPTO_CHECKER_WEB_NO_TRUST:-}"
+      # 1 = allow the active probes (Heartbleed, ROBOT, CCS injection,
+      # renegotiation). Off by default: crafted traffic is a deployment decision.
+      WEB_CRYPTO_CHECKER_WEB_ALLOW_ACTIVE: "${WEB_CRYPTO_CHECKER_WEB_ALLOW_ACTIVE:-}"
+      # Optional: your own policy file (mounted below), as the CLI's variable.
+      WEB_CRYPTO_CHECKER_CONFIG: "${WEB_CRYPTO_CHECKER_CONFIG:-}"
+      # Optional: directories of detection plugins (mounted below).
+      WEB_CRYPTO_CHECKER_WEB_PLUGIN_DIR: "${WEB_CRYPTO_CHECKER_WEB_PLUGIN_DIR:-}"
+    # Your own trust bundle, policy or detection plugins enter by volumes, like the
+    # CLI. Uncomment and point the variables above at the in-container paths:
     # volumes:
     #   - ./roots.pem:/roots.pem:ro
+    #   - ./policy.json:/policy.json:ro
     #   - ./my-plugins:/plugins:ro
     restart: unless-stopped

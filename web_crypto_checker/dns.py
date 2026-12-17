@@ -16,10 +16,11 @@ import hashlib
 import os
 import socket
 import struct
+import threading
 import time
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
-from . import dnssec, resolver
+from . import dnssec, dnswire, resolver
 from .models import (
     CaaInfo,
     CaaRecord,
@@ -32,6 +33,8 @@ from .models import (
 from .pki.certificates import CertificateError, spki_der
 from .tls.probe import DEFAULT_TIMEOUT
 
+_TYPE_A = 1
+_TYPE_AAAA = 28
 _TYPE_CAA = 257
 _TYPE_TLSA = 52
 _TYPE_HTTPS = 65
@@ -39,28 +42,57 @@ _CLASS_IN = 1
 _RECURSION_DESIRED = 0x0100
 
 
-def _nameserver() -> Optional[str]:
-    """The first ``nameserver`` in /etc/resolv.conf, or None if there is none."""
+#: A caller-supplied override for the resolver every DNS query uses, or nothing to fall back
+#: to the system resolver. ``_nameserver`` is the one place the whole DNS layer (every
+#: ``query_*`` and the DNSSEC fallback) funnels through, so ``--dns-server`` need not be
+#: threaded through the scores of CAA/DANE call sites. It is held PER THREAD: the scanner
+#: sets it on every thread a scan runs on and clears it afterwards, so it never leaks past
+#: the scan -- nor into another scan running beside it, as two scans of the web front end
+#: with different DNS servers would otherwise do.
+_LOCAL = threading.local()
+
+
+def configure_resolvers(servers: Optional[Sequence[str]]) -> None:
+    """Set the resolver override every DNS query on this thread uses; ``None`` (or empty)
+    restores the system resolver.
+
+    Each server (``addr``, ``addr:port``, ``[v6]:port`` or a name) is resolved here, once,
+    to the address every query then dials (``dnswire.pin``): a name cannot point at one
+    address now and at another when it is queried. A server that does not resolve is
+    dropped; if none is left, queries fail rather than fall back to the system resolver
+    the caller asked not to use.
+    """
+    _LOCAL.servers = dnswire.pin(servers) if servers else None
+
+
+def configured_resolvers() -> Optional[List[Tuple[str, int]]]:
+    """The pinned override in force on this thread, or ``None`` for the system resolver."""
+    servers: Optional[List[Tuple[str, int]]] = getattr(_LOCAL, "servers", None)
+    return servers
+
+
+def _nameserver() -> Optional[Tuple[str, int]]:
+    """The resolver to query: the configured override's first server, else the first
+    ``nameserver`` in /etc/resolv.conf (None if there is none). A single server is queried,
+    so with several ``--dns-server`` values the first is the one used."""
+    servers = configured_resolvers()
+    if servers is not None:
+        return servers[0] if servers else None
     try:
         with open("/etc/resolv.conf") as conf:
             for line in conf:
                 parts = line.split()
                 if len(parts) >= 2 and parts[0] == "nameserver":
-                    return parts[1]
+                    return parts[1], dnswire.DNS_PORT
     except OSError:
         return None
     return None
 
 
 def _encode_name(name: str) -> bytes:
-    """A DNS name as length-prefixed labels ending in a zero byte."""
-    encoded = bytearray()
-    for label in name.rstrip(".").split("."):
-        octets = label.encode("ascii")
-        encoded.append(len(octets))
-        encoded += octets
-    encoded.append(0)
-    return bytes(encoded)
+    """A DNS name as length-prefixed labels ending in a zero byte (IDNA for Unicode);
+    :class:`~web_crypto_checker.dnswire.DnsNameError` for a name DNS cannot carry."""
+    return dnswire.encode_name(name)
 
 
 def build_query(name: str, query_id: bytes, record_type: int = _TYPE_CAA) -> bytes:
@@ -185,20 +217,28 @@ def parse_https(response: bytes) -> Optional[HttpsRecord]:
 def _send_query(
     name: str, record_type: int, timeout: float
 ) -> Tuple[Optional[bytes], Optional[str]]:
-    """Send one DNS query to the system resolver and return the raw response."""
+    """Send one DNS query to the resolver in force and return the raw response.
+
+    The answer must echo the query's ID and question (``dnswire.exchange``); a resolver
+    the request named is subject to the deployment's restriction, the system one is not.
+    """
     server = _nameserver()
     if server is None:
         return None, "no DNS resolver configured"
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.settimeout(timeout)
     try:
-        sock.connect((server, 53))
-        sock.send(build_query(name, os.urandom(2), record_type))
-        return sock.recv(2048), None
-    except OSError as exc:
-        return None, f"DNS query failed: {exc}"
-    finally:
-        sock.close()
+        query = build_query(name, os.urandom(2), record_type)
+    except dnswire.DnsNameError as exc:
+        return None, f"invalid DNS name: {exc}"
+    response, error = dnswire.exchange(
+        server, query, timeout, vet=configured_resolvers() is not None
+    )
+    if response is not None:
+        error = dnswire.rcode_error(response)
+        if error is not None:
+            # SERVFAIL, REFUSED...: the resolver could not answer. That is an error of the
+            # lookup, never "there are no records" -- an empty answer of another RCODE.
+            return None, error
+    return response, error
 
 
 def query_caa(
@@ -243,13 +283,64 @@ def query_https(
         return None, "malformed DNS response"
 
 
+def query_addresses(
+    name: str, family: int = socket.AF_UNSPEC, timeout: float = DEFAULT_TIMEOUT
+) -> Tuple[List[str], Optional[str]]:
+    """The IPv4 and/or IPv6 addresses of ``name`` (A, then AAAA; ``family`` picks one),
+    from the resolver in force -- what a scan dials when ``--dns-server`` names one, so the
+    addresses come from the resolver the caller chose and not from the system's. An error
+    only when no address came back."""
+    addresses, errors = lookup_addresses(name, family, timeout)
+    if addresses:
+        return addresses, None
+    return [], "; ".join(errors) or "no address records"
+
+
+def lookup_addresses(
+    name: str, family: int = socket.AF_UNSPEC, timeout: float = DEFAULT_TIMEOUT
+) -> Tuple[List[str], List[str]]:
+    """``(addresses, errors)``: what :func:`query_addresses` found, and why each query that
+    got no answer failed -- a scan that dials the IPv6 addresses of a name whose A query
+    timed out has to say the IPv4 ones were never seen."""
+    wanted = [(socket.AF_INET, _TYPE_A, 4), (socket.AF_INET6, _TYPE_AAAA, 16)]
+    addresses: List[str] = []
+    errors: List[str] = []
+    for address_family, record_type, size in wanted:
+        if family not in (socket.AF_UNSPEC, address_family):
+            continue
+        response, error = _send_query(name, record_type, timeout)
+        if error is not None:
+            errors.append(error)
+            continue
+        assert response is not None
+        try:
+            rdatas = _answer_rdata(response, record_type)
+        except (IndexError, struct.error):
+            errors.append("malformed DNS response")
+            continue
+        for rdata in rdatas:
+            if len(rdata) == size:
+                address = socket.inet_ntop(address_family, rdata)
+                if address not in addresses:
+                    addresses.append(address)
+    return addresses, errors
+
+
 def _authenticated_fetch(timeout: float) -> resolver.Fetch:
     """A DNSSEC-record fetcher that depends on no third party: resolve iteratively from the
     authoritative servers, falling back to the system resolver only. Transport only -- every
-    signature is verified here, against the IANA root key."""
+    signature is verified here, against the IANA root key.
+
+    With ``--dns-server`` the records come from that resolver alone: the caller chose where
+    the scan's DNS goes, and walking the Internet's root servers first would ignore it (and,
+    on a network that only reaches its own resolver, wait out every root in turn)."""
+    if configured_resolvers() is not None:
+        return dnssec.live_fetch(timeout, _nameserver(), include_public=False, vet=True)
     return resolver.fetch_with_fallback(
         resolver.iterative_fetch(timeout),
-        dnssec.live_fetch(timeout, _nameserver(), include_public=False),
+        dnssec.live_fetch(
+            timeout, _nameserver(), include_public=False, vet=configured_resolvers() is not None
+        ),
     )
 
 
@@ -273,22 +364,25 @@ def check_caa(target: Target, timeout: float = DEFAULT_TIMEOUT) -> Optional[CaaI
     return CaaInfo(records=records, dnssec_validated=dnssec_validated)
 
 
-def check_https(target: Target, timeout: float = DEFAULT_TIMEOUT) -> Optional[HttpsRecord]:
-    """The HTTPS/SVCB record a target's domain publishes (ALPN, ECH), or None when there
-    is none or the target is a bare IP.
+def check_https(
+    target: Target, timeout: float = DEFAULT_TIMEOUT
+) -> Tuple[Optional[HttpsRecord], Optional[str]]:
+    """``(record, error)``: the HTTPS/SVCB record a target's domain publishes (ALPN, ECH),
+    or None when there is none or the target is a bare IP; ``error`` when the lookup got no
+    answer (a timeout, a SERVFAIL), which is not "there is none".
 
     A present record is DNSSEC-authenticated to the root: the ECH configuration a client
     would trust is only genuine if the record is signed, so ``dnssec_validated`` records
     whether the ALPN/ECH offer the tool reports is cryptographically genuine.
     """
     if is_ip_literal(target.host):
-        return None
-    record, _error = query_https(target.host, timeout)
+        return None, None
+    record, error = query_https(target.host, timeout)
     if record is not None:
         record.dnssec_validated = dnssec.validate_records(
             target.host, _TYPE_HTTPS, int(time.time()), _authenticated_fetch(timeout)
         )
-    return record
+    return record, error
 
 
 # TLSA certificate-usage fields (RFC 6698 2.1.1): where the association is anchored.

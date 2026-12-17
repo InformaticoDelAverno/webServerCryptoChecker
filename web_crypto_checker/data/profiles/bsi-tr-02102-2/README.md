@@ -1,4 +1,4 @@
-# `data/profiles/bsi-tr-02102-2/` — BSI TR-02102-2 (TLS)
+# `data/profiles/bsi-tr-02102-2/` — BSI TR-02102-2
 
 **BSI (Germany)**. The German federal TLS baseline targeting 120-bit security. AES-only suites (no ChaCha20), NIST/Brainpool curves and ffdhe3072+ (no x25519), RSA-PSS/ECDSA signatures, RSA/DH >= 3000-bit.
 
@@ -6,7 +6,7 @@
 
 | Fichero | Selector | Edición | ¿En vigor? |
 |---|---|---|---|
-| `2026-01.json` | `bsi-tr-02102-2@2026-01` | 2026-01, dated 27 January 2026 | sí |
+| `2026-01.json` | `bsi-tr-02102-2@2026-01` | 2026-01 (2026-01-27) | sí |
 
 Añadir una edición es añadir un fichero aquí; con más de una, exactamente
 una debe llevar `"current": true`.

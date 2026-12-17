@@ -6,7 +6,10 @@
   "reference": "Mozilla Server Side TLS guideline, machine-readable version 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.modern.",
   "url": "https://ssl-config.mozilla.org/guidelines/5.7.json",
   "summary": "The strongest interoperable profile: TLS 1.3 only, the three TLS 1.3 AEAD suites, ECDSA P-256/P-384 certificates.",
-  "notes": "Corrected to Mozilla 5.7, which redefined Modern as TLS 1.3 ONLY: configurations.modern.tls_versions is [\"TLSv1.3\"] and configurations.modern.ciphersuites is exactly [\"TLS_AES_128_GCM_SHA256\", \"TLS_AES_256_GCM_SHA384\", \"TLS_CHACHA20_POLY1305_SHA256\"] (ciphers.openssl/iana are empty). This replaces the previous file, which allowed TLS 1.2 and RSA -- the pre-5.0 meaning of Modern -- and could not be traced to 5.7. certificate.min_ec_bits 256 comes from configurations.modern.certificate_curves [\"prime256v1\", \"secp384r1\"] and ecdh_param_size 256; disallow_sha1 from certificate_signatures being only ecdsa-with-SHA256/384/512. FLAG: Modern 5.7 is ECDSA-only (certificate_types [\"ecdsa\"], rsa_key_size null); this schema cannot express 'RSA certificate forbidden', so no min_rsa_bits is asserted -- an RSA leaf is judged only by the TLS 1.3 protocol/suite rules. HSTS (hsts_min_age 63072000) and OCSP stapling (ocsp_staple true) are set by 5.7 but are server-config recommendations reported elsewhere, not enforced by this transport-crypto profile.",
+  "summaries": {"es": "El perfil interoperable más fuerte: solo TLS 1.3, las tres suites AEAD de TLS 1.3, certificados ECDSA P-256/P-384."},
+  "references": {"es": "Guía Mozilla Server Side TLS, versión legible por máquina 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.modern."},
+  "notes": "Corrected to Mozilla 5.7, which redefined Modern as TLS 1.3 ONLY: configurations.modern.tls_versions is [\"TLSv1.3\"] and configurations.modern.ciphersuites is exactly [\"TLS_AES_128_GCM_SHA256\", \"TLS_AES_256_GCM_SHA384\", \"TLS_CHACHA20_POLY1305_SHA256\"] (ciphers.openssl/iana are empty). This replaces the previous file, which allowed TLS 1.2 and RSA -- the pre-5.0 meaning of Modern -- and could not be traced to 5.7. certificate.min_ec_bits 256 comes from configurations.modern.certificate_curves [\"prime256v1\", \"secp384r1\"] and ecdh_param_size 256; disallow_sha1 from certificate_signatures being only ecdsa-with-SHA256/384/512. FLAG: Modern 5.7 is ECDSA-only (certificate_types [\"ecdsa\"], rsa_key_size null); this schema cannot express 'RSA certificate forbidden', so no min_rsa_bits is asserted -- an RSA leaf is judged only by the TLS 1.3 protocol/suite rules. HSTS (hsts_min_age 63072000) and OCSP stapling (ocsp_staple true) are set by 5.7 but are server-config recommendations reported elsewhere, not enforced by this transport-crypto profile. certificate.allowed_key_types ['ecdsa'] and allowed_signatures: configurations.modern.certificate_types ['ecdsa'] and certificate_signatures ['ecdsa-with-SHA256','ecdsa-with-SHA384','ecdsa-with-SHA512']: an RSA leaf does not meet the modern profile, whatever its size. vulnerabilities.forbid [critical, high] and certificate.require_valid: FLAG, our reading, not a field of 5.7. The guideline is a configuration for a correct TLS stack serving a CA-issued certificate (certificate_types, certificate_curves, certificate_signatures, maximum_certificate_lifespan 366 all describe one), and it promises what that configuration achieves. A confirmed critical or high vulnerability defeats it (Heartbleed leaks the private key the certificate rules size; CCS injection negotiates keys the cipher list never allowed), and a certificate a browser rejects (untrusted, expired, not yet valid, for another name, with a usage that forbids TLS server authentication) is not the certificate it describes. Without a trust store the validity rule is not assessed. 5.7 has no field for TLS compression or renegotiation, so neither is ruled on here (the grade caps both at C). groups.min_order_bits 256: configurations.*.ecdh_param_size 256 with tls_curves [X25519, prime256v1, secp384r1] (R4-A-01). FLAG: encoded as a minimum size, not as an allowlist of tls_curves, so a hybrid ML-KEM group 5.7 does not list (X25519MLKEM768) is not a violation; X25519 counts at 256 as 5.7 lists it at that size.",
+  "translated_notes": {"es": "Corregido a Mozilla 5.7, que redefinió la moderna como SOLO TLS 1.3: configurations.modern.tls_versions es [“TLSv1.3”] y configurations.modern.ciphersuites es exactamente [“TLS_AES_128_GCM_SHA256”, “TLS_AES_256_GCM_SHA384”, “TLS_CHACHA20_POLY1305_SHA256”] (ciphers.openssl e iana están vacías). Sustituye al fichero anterior, que permitía TLS 1.2 y RSA (el sentido de la moderna antes de 5.0) y no se podía rastrear hasta 5.7. certificate.min_ec_bits 256 sale de configurations.modern.certificate_curves [“prime256v1”, “secp384r1”] y ecdh_param_size 256; disallow_sha1, de que certificate_signatures solo tiene ecdsa-with-SHA256/384/512. SALVEDAD: la moderna de 5.7 es solo ECDSA (certificate_types [“ecdsa”], rsa_key_size null); este esquema no puede expresar “RSA certificate forbidden”, así que no se fija min_rsa_bits y una hoja RSA solo se juzga por las reglas de protocolo y de suite de TLS 1.3. HSTS (hsts_min_age 63072000) y el grapado OCSP (ocsp_staple true) los fija 5.7, pero son recomendaciones de configuración del servidor que se informan en otra parte, no las exige este perfil de criptografía de transporte. certificate.allowed_key_types ['ecdsa'] y allowed_signatures: configurations.modern.certificate_types ['ecdsa'] y certificate_signatures ['ecdsa-with-SHA256','ecdsa-with-SHA384','ecdsa-with-SHA512']: una hoja RSA no cumple el perfil moderno, sea cual sea su tamaño. vulnerabilities.forbid (crítica y alta) y certificate.require_valid: SALVEDAD, lectura propia, no un campo de 5.7. La guía es la configuración de una pila TLS correcta que sirve un certificado emitido por una autoridad (certificate_types, certificate_curves, certificate_signatures y maximum_certificate_lifespan 366 describen uno), y promete lo que esa configuración consigue. Una vulnerabilidad crítica o alta confirmada la anula (Heartbleed filtra la clave privada cuyo tamaño fijan las reglas del certificado; la inyección de CCS negocia claves que la lista de suites nunca permitió), y un certificado que un navegador rechaza (sin confianza, caducado, aún no válido, para otro nombre o con un uso que no permite autenticar un servidor TLS) no es el certificado que describe. Sin almacén de confianza, la regla de validez queda sin evaluar. 5.7 no tiene campo para la compresión TLS ni para la renegociación, así que aquí no se dicta nada de ellas (la nota limita las dos a C). groups.min_order_bits 256: configurations.*.ecdh_param_size 256 con tls_curves [X25519, prime256v1, secp384r1] (R4-A-01). SALVEDAD: se codifica como tamaño mínimo, no como lista blanca de tls_curves, así que un grupo híbrido ML-KEM que 5.7 no nombra (X25519MLKEM768) no es una infracción; X25519 cuenta como 256 porque 5.7 lo pone en ese tamaño."},
   "protocols": {
     "allow": [
       "tls1_3"
@@ -21,6 +24,24 @@
   },
   "certificate": {
     "min_ec_bits": 256,
-    "disallow_sha1": true
+    "disallow_sha1": true,
+    "allowed_key_types": [
+      "ecdsa"
+    ],
+    "allowed_signatures": [
+      "ecdsa-with-SHA256",
+      "ecdsa-with-SHA384",
+      "ecdsa-with-SHA512"
+    ],
+    "require_valid": true
+  },
+  "vulnerabilities": {
+    "forbid": [
+      "critical",
+      "high"
+    ]
+  },
+  "groups": {
+    "min_order_bits": 256
   }
 }

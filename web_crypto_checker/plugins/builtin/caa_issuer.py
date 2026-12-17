@@ -81,5 +81,10 @@ def check(server: ServerView) -> Optional[Any]:
         if any(token in domain for domain in authorised for token in tokens):
             return None
         allowed = ", ".join(sorted(authorised))
-        return Detected(evidence=[f"issuer {leaf.issuer}", f"CAA authorises: {allowed}"])
+        return Detected(
+            evidence=[
+                server.t("plg.caa_issuer_not_authorised.issuer", issuer=leaf.issuer),
+                server.t("plg.caa_issuer_not_authorised.authorises", allowed=allowed),
+            ]
+        )
     return None  # an issuer the plugin does not know -- left alone, never accused

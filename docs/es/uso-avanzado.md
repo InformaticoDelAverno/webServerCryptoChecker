@@ -30,27 +30,34 @@ web-crypto-checker -f inventario.txt --compare base.json
 ```
 
 ```
-Changes since the baseline:
-  example.com:443@192.0.2.10: regressed, grade A -> C
-  example.com:443@192.0.2.10: NEW finding HTTP-MIXED-ACTIVE
-  example.com:443@192.0.2.10: NEW vulnerability SWEET32
-  example.com:443@192.0.2.10: now offers cipher TLS_RSA_WITH_3DES_EDE_CBC_SHA
-  example.com:443@192.0.2.10: no longer offers protocol TLS 1.3
-  example.com:443@192.0.2.10: certificate changed 4f2a… -> 9b71…
+Cambios desde la línea base:
+  example.com:443@192.0.2.10: ha empeorado, nota A -> C
+  example.com:443@192.0.2.10: hallazgo nuevo Contenido mixto activo por http:// (HTTP-MIXED-ACTIVE)
+  example.com:443@192.0.2.10: vulnerabilidad nueva Sweet32 (cifrado de bloque de 64 bits) (SWEET32)
+  example.com:443@192.0.2.10: ahora ofrece suite de cifrado TLS_RSA_WITH_3DES_EDE_CBC_SHA
+  example.com:443@192.0.2.10: ya no ofrece versión de protocolo TLS 1.3
+  example.com:443@192.0.2.10: ha cambiado el certificado 4f2a… -> 9b71…
 ```
 
 Se informa de, para cada endpoint (identificado por `host:puerto@dirección`):
 
 - **Movimiento de nota**, indicando si mejoró o empeoró.
-- **Hallazgos y vulnerabilidades nuevos y resueltos**, por **identificador**, no
-  por texto: un hallazgo que reaparece no se confunde con uno nuevo, y cambiar la
-  redacción de un mensaje no ensucia la comparación.
+- **Hallazgos y vulnerabilidades nuevos y resueltos**, comparados por
+  **identificador**, no por texto: un hallazgo que reaparece no se confunde con uno
+  nuevo, y cambiar la redacción de un mensaje no ensucia la comparación. Cada línea
+  nombra el hallazgo por su título en el idioma del informe, con el identificador
+  entre paréntesis.
 - **Algoritmos añadidos y retirados**, por clase (protocolo, cifrado…).
 - **Cambio de la huella del certificado de hoja**: en un servidor que nadie
   reemitió, una huella nueva es motivo para parar y averiguar por qué. Cuenta como
   un cambio digno de una línea, pero **no** como una regresión por sí solo.
-- **Endpoints nuevos** (`new endpoint`) y **endpoints que estaban en la base y ya
-  no aparecen** (`gone from the scan`).
+- **Endpoints nuevos** (`extremo nuevo`) y **endpoints que estaban en la base y ya
+  no aparecen** (`ya no aparece en el escaneo`).
+
+Todas esas frases salen del catálogo, así que la comparación se lee en el idioma
+del informe; los identificadores de hallazgo, los nombres de host y los de
+algoritmo son **datos** y viajan tal cual, y la clase de algoritmo se dice por su
+nombre («suite de cifrado») y no por su clave interna.
 
 Un hallazgo o una vulnerabilidad **nuevos** marcan la comparación como
 **regresión**; una nota que baja también. La comparación se hace sobre el JSON, así
@@ -76,15 +83,16 @@ web-audit:
 `--compare` responde a «qué ha cambiado desde ese informe». Lo que no puede
 responder es «desde cuándo pasa esto», porque una línea base es un solo punto.
 `--history` acumula cada escaneo en un fichero —una línea JSON por endpoint y
-ejecución— y, al terminar, muestra la **serie de notas** de cada endpoint del
-escaneo actual ([`history.py`](../../web_crypto_checker/history.py)):
+ejecución— sin imprimir nada, y `--history-report` muestra la **serie de notas**
+de cada endpoint del escaneo actual y cómo se ha movido el parque
+([`history.py`](../../web_crypto_checker/history.py)):
 
 ```bash
-web-crypto-checker -f inventario.txt --history historico.jsonl
+web-crypto-checker -f inventario.txt --history historico.jsonl --history-report
 ```
 
 ```
-Grade history:
+Histórico de notas:
   web01.example.com [192.0.2.10]: A -> A -> B
   web02.example.com [192.0.2.11]: A+ -> A+ -> A+
   api.example.com [192.0.2.20]: C -> B -> A
@@ -97,6 +105,55 @@ veredicto y número de vulnerabilidades— para dibujar la tendencia sin arrastr
 informe completo. `--history` y `--compare` son primos: usa el primero para vigilar
 la deriva de todo el parque a lo largo del tiempo, y el segundo para el diff exacto
 contra un punto concreto.
+
+### Reanálisis: el cambio de política, aislado
+
+Tanto `--compare` como `--history` miden el movimiento del **servidor**. Ninguno
+de los dos contesta la pregunta que llega el día que sale un CVE o cambia una
+norma: *¿seguía aprobando el parque, con la regla nueva, tal y como estaba?* Para
+eso hay que volver a juzgar, no a mirar. Y se puede, porque el informe JSON no
+guarda solo los veredictos: guarda **las observaciones en crudo** con las que se
+hicieron —qué versiones ofrecía, qué suites, qué grupos, qué certificado, qué
+cabeceras, qué DNS— y eso es toda la materia prima que hace falta.
+
+```bash
+# Sin red, sin permiso de escaneo, sin ventana de mantenimiento
+web-crypto-checker --reanalyse auditoria-de-marzo.json --format html -o hoy
+
+# Enfrentado a sí mismo: hoy contra lo que quedó registrado entonces
+web-crypto-checker --reanalyse marzo.json --compare marzo.json
+```
+
+La segunda forma es la que vale el precio de la función. A la izquierda, lo que la
+política de hoy dice de aquellas observaciones; a la derecha, el veredicto de
+entonces. Lo que se mueve entre los dos **es el cambio de política**, porque el
+servidor —congelado en el fichero— no ha podido moverse.
+
+Dos cosas que el informe reanalizado dice siempre, y que son la razón de que esto
+se pueda usar en una auditoría:
+
+- **De dónde salió y cuándo se escaneó de verdad.** La cabecera de consola, texto
+  y HTML abre con ello, y el JSON lo lleva en `reanalysed_from`. Un informe
+  fechado hoy sobre observaciones de hace seis meses, sin decirlo, es una mentira
+  con formato de informe.
+- **Lo que no ha podido recalcular.** Si falta la observación que un juicio
+  necesita, ese juicio sale marcado *sin reevaluar*, nunca como «limpio». Las
+  sondas de [`--active`](#sondas-activas---active) son el caso claro: Heartbleed,
+  la inyección de CCS, ROBOT y la renegociación las contesta un handshake
+  fabricado, jamás un fichero, así que el reanálisis arrastra tal cual lo que
+  midiera el escaneo original y, si no midió nada, avisa de que su silencio no
+  significa nada. Un reanálisis que saliera mejor que la realidad por callarse lo
+  que le falta sería peor que no tener la función.
+
+Un `schema_version` desconocido se rechaza diciendo cuáles lee esta versión
+(`1.0`, `1.1`, `1.2`, `1.3`, `1.4`, `1.5`, `1.6` y `1.7`): un documento que no se puede leer entero no se juzga a medias.
+Y el certificado se juzga **en el instante en que se observó**, no hoy, para que
+el paso del tiempo no se mezcle con lo único que se quería medir.
+
+Dentro del repositorio esta función además cierra una puerta que estaba abierta:
+`tests/policy-corpus/` guarda informes
+reales y el veredicto que la política de hoy hace de cada uno, así que una
+edición de `data/algorithms.json` ya no puede voltear veredictos en silencio.
 
 ---
 
@@ -271,15 +328,32 @@ Lo que añade ([`scanner.py`](../../web_crypto_checker/scanner.py),
 [`tls/active.py`](../../web_crypto_checker/tls/active.py),
 [`tls/robot.py`](../../web_crypto_checker/tls/robot.py)):
 
-- **Heartbleed** (CVE-2014-0160) y **CCS injection** (CVE-2014-0224).
+- **Heartbleed** (CVE-2014-0160) y **CCS injection** (CVE-2014-0224), en cada
+  versión ≤ TLS 1.2 que acepta el servidor y con las suites que aceptó en ella, la
+  mejor primero (la versión de registro y la del hello son las de esa versión).
 - El **oráculo ROBOT activo** (CVE-2017-13099), que confirma la superficie
-  estática-RSA de Bleichenbacher que la detección pasiva solo sospecha.
+  estática-RSA de Bleichenbacher que la detección pasiva solo sospecha: ofrece
+  todas las suites `TLS_RSA_*` enumeradas en cada versión, con el premaster de esa
+  versión, y prueba también el flujo «acortado» del artículo, sin
+  ChangeCipherSpec ni Finished.
 - La **renegociación iniciada por el cliente**: insegura (CVE-2009-3555) si el
   servidor no exige el modo seguro, o merecedora de un aviso de bajo nivel
   (CVE-2011-1473) si la acepta.
 - La **consulta real de revocación** (OCSP/CRL): con `--active`, la herramienta no
   solo lee lo que el certificado *anuncia* sobre revocación, sino que **pregunta**
   al *responder* OCSP y baja la CRL para saber si la hoja está revocada de verdad.
+  La grapa OCSP se lee con o sin `--active`. Sin él, todos los formatos dicen que
+  la revocación no se consultó: el JSON con el código `revocation` en
+  `not_checked`, el SARIF en `notChecked`, OpenMetrics con
+  `…_scan_revocation_checked` a 0 y el CSV con `not_checked` (o `stapled:<estado>`
+  si hubo grapa) en la columna `revocation`.
+
+Las sondas corren **antes** de calcular la nota, así que lo que confirman ya
+cuenta en ella: Heartbleed, la inyección de CCS, ROBOT o la renegociación insegura
+confirmados dejan la nota en **F** y el veredicto en `insecure`
+(`active_vulnerability_confirmed`). Sin `--active`, todos los formatos legibles
+dicen arriba que no se lanzaron: lo que solo ellas detectan queda **sin
+comprobar**, no limpio.
 
 > ⚠️ Escanear un servidor que no es tuyo puede ser ilegal sin permiso, y estas
 > sondas son ofensivas. Usa `--active` **solo** contra servidores que estés
@@ -307,7 +381,18 @@ corporativa** que el sistema no conoce: sin él saldrían como *no confiables* p
 motivo que no tiene nada que ver con su postura criptográfica. `--no-trust` desactiva
 del todo la comprobación de confianza —útil cuando solo te interesan versiones,
 suites y grupos, o cuando el objetivo es un servidor de laboratorio con un
-certificado a propósito descabalado.
+certificado a propósito descabalado—. Sin ella no se evalúan `CERT-UNTRUSTED` ni
+el tope `certificate_invalid` que trae, así que la nota puede salir más alta de lo
+que merece el certificado; los informes lo dicen arriba, y el JSON lo guarda en
+`trust_validation` (`off`; `empty` si el almacén no tiene raíces utilizables,
+`bundle` con `--ca-bundle`, `system` con el del sistema).
+
+Con el almacén del sistema, una hoja **autofirmada** no llega a ninguna raíz: es
+`CERT-UNTRUSTED` y la nota, `F`. Si la autofirmada está en tu `--ca-bundle`, o con
+`--no-trust`, solo queda el tope `self_signed` (**C**). La ruta se construye por
+nombre y firma entre los certificados que presenta el servidor, en cualquier
+orden y sin los sobrantes (RFC 8446 4.4.2); una cadena desordenada da la
+observación `CERT-CHAIN-ORDER`, no un rechazo.
 
 Cuando la cadena presentada no llega a una raíz de confianza pero podría estarle
 faltando **solo un intermedio**, la herramienta lo **descarga por AIA** (la URL

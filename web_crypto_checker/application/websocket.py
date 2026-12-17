@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 from ..i18n import DEFAULT_LANGUAGE, Translator
 from ..messages import MESSAGES
 from ..models import Finding, Severity, Target, WebSocketInfo
+from ..targets import wire_host, wire_path
 from ..tls.tls12 import fetch_over_tls12
 from ..tls.tls13 import fetch_over_tls13
 
@@ -38,11 +39,13 @@ def _accept_token(key: str) -> str:
     return base64.b64encode(hashlib.sha1((key + _GUID).encode()).digest()).decode()
 
 
-def build_upgrade(host: str, path: str, key: str, origin: Optional[str] = None) -> bytes:
+def build_upgrade(
+    host: str, path: str, key: str, origin: Optional[str] = None, port: Optional[int] = None
+) -> bytes:
     """A WebSocket opening-handshake request (RFC 6455 section 4.1)."""
     lines = [
-        f"GET {path or '/'} HTTP/1.1",
-        f"Host: {host}",
+        f"GET {wire_path(path)} HTTP/1.1",
+        f"Host: {wire_host(host, port)}",
         "Upgrade: websocket",
         "Connection: Upgrade",
         f"Sec-WebSocket-Key: {key}",
@@ -52,7 +55,7 @@ def build_upgrade(host: str, path: str, key: str, origin: Optional[str] = None) 
     if origin is not None:
         lines.append(f"Origin: {origin}")
     lines.extend(["", ""])
-    return "\r\n".join(lines).encode("latin1")
+    return "\r\n".join(lines).encode("ascii")
 
 
 def _parse_response(raw: bytes) -> Tuple[Optional[int], Dict[str, str]]:
@@ -61,7 +64,7 @@ def _parse_response(raw: bytes) -> Tuple[Optional[int], Dict[str, str]]:
     lines = text.split("\r\n")
     status: Optional[int] = None
     parts = lines[0].split(" ", 2)
-    if len(parts) >= 2 and parts[1].isdigit():
+    if len(parts) >= 2 and parts[1].isascii() and parts[1].isdigit():
         status = int(parts[1])
     headers: Dict[str, str] = {}
     for line in lines[1:]:
@@ -76,7 +79,7 @@ def _upgrade(
 ) -> Tuple[bytes, Optional[str]]:
     """Complete a TLS handshake and send one WebSocket Upgrade, returning the response."""
     host = target.effective_sni or target.host
-    request = build_upgrade(host, target.path, key, origin)
+    request = build_upgrade(host, target.path, key, origin, target.port)
     sni = target.effective_sni
     if supports_tls13:
         return fetch_over_tls13(address, target.port, request, sni, timeout)

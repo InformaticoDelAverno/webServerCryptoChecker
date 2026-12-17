@@ -89,6 +89,8 @@ def unprotect(
     so a packet coalesced into a larger datagram must be sliced out first.
     """
     sample = packet[pn_offset + 4 : pn_offset + 4 + _SAMPLE_LENGTH]
+    if len(sample) < _SAMPLE_LENGTH or pn_offset < 1:
+        return None  # too short to carry the header-protection sample (RFC 9001 5.4.2)
     mask = cipher.mask(keys.hp, sample)
     first = packet[0] ^ (mask[0] & 0x0F)
     pn_length = (first & 0x03) + 1

@@ -33,10 +33,10 @@ y español (`--lang en|es`).
 | `examples/` | Un inventario de ejemplo para copiar y editar. |
 | `web-crypto-checker` | Un lanzador para usar la herramienta **sin instalarla**. |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | La imagen, el arranque y el contexto de construcción de la **interfaz web**. |
-| `Makefile` | Atajos de empaquetado, pruebas y las dos webs (producto y laboratorio). |
+| `Makefile` | Atajos de empaquetado, pruebas y las dos webs (producto y laboratorio). **Interno.** |
 | `pyproject.toml` | Metadatos del paquete y la configuración de ruff y mypy. |
-| `.coveragerc` | La configuración de cobertura, con `fail_under = 100` y **sin exclusiones**. |
-| `.gitlab-ci.yml` | La CI: pruebas, lint, empaquetado y las puertas del laboratorio. |
+| `.coveragerc` | La configuración de cobertura, con `fail_under = 100` y **sin exclusiones**. **Interno.** |
+| `.gitlab-ci.yml` | La CI: pruebas, lint, empaquetado y las puertas del laboratorio. **Interno.** |
 | `.gitignore`, `LICENSE`, `CHANGELOG.md` | Exclusiones de git, licencia (MIT) y registro de cambios. |
 
 ---

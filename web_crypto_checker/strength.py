@@ -33,11 +33,27 @@ def _certificate_bits(leaf: CertificateInfo, asymmetric: Dict[str, Any]) -> Opti
         return None
     if leaf.key_type == "EC":
         return leaf.key_bits // int(asymmetric.get("ec_divisor", 2))
+    return _modulus_bits(leaf.key_bits, asymmetric)
+
+
+def _modulus_bits(modulus: int, asymmetric: Dict[str, Any]) -> Optional[int]:
+    """NIST-equivalent bits of an RSA or finite-field DH modulus, by the thresholds;
+    ``None`` when the configuration has none."""
     strength: Optional[int] = None
     for threshold, bits in asymmetric.get("rsa_thresholds", []):
-        if leaf.key_bits >= threshold:
+        if modulus >= threshold:
             strength = int(bits)
     return strength
+
+
+def _chain_keys(chain: Any, from_leaf: Optional[bool]) -> List[CertificateInfo]:
+    """The certificates of ``chain`` whose key a client relies on: its leaf (``True``), its
+    intermediates that are not a self-signed anchor (``False``), or both (``None``)."""
+    if chain is None or not chain.certificates:
+        return []
+    leaf, rest = chain.certificates[:1], [c for c in chain.certificates[1:]
+                                         if not c.is_self_signed]
+    return leaf if from_leaf is True else rest if from_leaf is False else leaf + rest
 
 
 def _level(effective: int, levels: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -74,12 +90,30 @@ def compute_security_strength(result: TargetResult, config: Dict[str, Any]) -> S
     if known_signature:
         per_class["signature"] = min(known_signature)
 
-    if result.certificate is not None and result.certificate.leaf is not None:
-        certificate_bits = _certificate_bits(
-            result.certificate.leaf, config.get("asymmetric", {})
-        )
-        if certificate_bits is not None:
-            per_class["certificate"] = certificate_bits
+    dh_bits = result.features.dh_prime_bits if result.features is not None else None
+    if dh_bits is not None:
+        # A finite-field group is as strong as an RSA modulus of the same size (SP 800-57
+        # Part 1 Rev. 5, Table 2): a DHE-1024 key exchange is ~80 bits whatever the rest.
+        exchange = _modulus_bits(dh_bits, config.get("asymmetric", {}))
+        if exchange is not None:
+            per_class["key_exchange"] = exchange
+    if any("anon" in suite.name.lower() for suite in result.cipher_suites):
+        # An anonymous suite authenticates nobody: any key size is moot against a MITM.
+        per_class["authentication"] = 0
+
+    # Every key a client relies on (R4-A-02): the leaf, the intermediates sent above it
+    # (one of 1024 bits lets anyone forge the chain), and the alternate certificate a
+    # client of the other key type is handed. A self-signed anchor is not relied on by key.
+    asymmetric = config.get("asymmetric", {})
+    for name, chain, from_leaf in (
+        ("certificate", result.certificate, True),
+        ("intermediate", result.certificate, False),
+        ("alternate_certificate", result.alternate_certificate, None),
+    ):
+        keys = _chain_keys(chain, from_leaf)
+        bits = [b for b in (_certificate_bits(key, asymmetric) for key in keys) if b is not None]
+        if bits:
+            per_class[name] = min(bits)
 
     values = [bits for bits in per_class.values() if bits is not None]
     if not values:
@@ -91,7 +125,8 @@ def compute_security_strength(result: TargetResult, config: Dict[str, Any]) -> S
     return SecurityStrength(
         effective_bits=effective,
         level_id=str(level.get("id", "unknown")),
-        level_label=str(level.get("label", "Unknown")),
+        # A level standing alone is a value: lower case in every format, JSON too.
+        level_label=str(level.get("label", "unknown")).lower(),
         level_description=str(level.get("description", "")),
         per_class=per_class,
         limiting=limiting,

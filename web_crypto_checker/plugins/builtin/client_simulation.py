@@ -66,17 +66,18 @@ class _Client:
 
     def __init__(self, name: str, protocols: tuple, families: tuple) -> None:
         self.name = name
+        """A product name as is, or -- when it carries prose -- a ``plg.`` message key."""
         self.protocols = frozenset(protocols)
         self.families = frozenset(families)
 
 
 _CLIENTS = [
-    _Client("Modern browsers (Chrome/Firefox/Edge/Safari)", ("tls1_2", "tls1_3"), _MODERN_AEAD),
+    _Client("plg.client_simulation.client_modern", ("tls1_2", "tls1_3"), _MODERN_AEAD),
     _Client("Java 11+ / OpenSSL 3", ("tls1_2", "tls1_3"), _ECDHE_ANY),
     _Client("Java 8u161+", ("tls1_2",), (*_ECDHE_ANY[1:], "rsa_aead", "rsa_cbc")),
     _Client("Android 5.0", ("tls1_1", "tls1_2"), ("ecdhe_ecdsa_aead", "ecdhe_rsa_aead",
                                                   "ecdhe_ecdsa_cbc", "ecdhe_rsa_cbc", "rsa_cbc")),
-    _Client("OpenSSL 1.0.2 / older curl", ("tls1_0", "tls1_1", "tls1_2"),
+    _Client("plg.client_simulation.client_openssl_102", ("tls1_0", "tls1_1", "tls1_2"),
             (*_ECDHE_ANY[1:], "rsa_aead", "rsa_cbc", "3des")),
     _Client("IE 11 / Windows 10", ("tls1_0", "tls1_1", "tls1_2"),
             ("ecdhe_ecdsa_aead", "ecdhe_rsa_aead", "ecdhe_ecdsa_cbc", "ecdhe_rsa_cbc",
@@ -92,11 +93,14 @@ def check(server: ServerView) -> Optional[Any]:
     server_families = {_family(cipher) for cipher in server.offered_ciphers}
     turned_away: List[str] = []
     for client in _CLIENTS:
+        # A name that is a catalogue key comes back translated; a product name comes
+        # back as itself (the translator returns an unknown key unchanged).
+        name = server.t(client.name)
         shared_protocols = client.protocols & server_protocols
         if not shared_protocols:
-            turned_away.append(f"{client.name}: no shared protocol version")
+            turned_away.append(server.t("plg.client_simulation.no_shared_protocol", client=name))
         elif not (client.families & server_families):
-            turned_away.append(f"{client.name}: no shared cipher (needs another key type/suite)")
+            turned_away.append(server.t("plg.client_simulation.no_shared_cipher", client=name))
     if not turned_away:
         return None
     return Detected(evidence=turned_away)

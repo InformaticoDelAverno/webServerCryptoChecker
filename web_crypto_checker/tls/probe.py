@@ -14,6 +14,7 @@ import socket
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
+from .. import netio
 from .constants import (
     CONTENT_TYPE_ALERT,
     CONTENT_TYPE_HANDSHAKE,
@@ -26,6 +27,20 @@ DEFAULT_TIMEOUT = 6.0
 
 _ALERT_LEVEL_FATAL = 2  # AlertLevel.fatal (RFC 5246 7.2); level 1 is warning
 _ALERT_CLOSE_NOTIFY = 0  # AlertDescription.close_notify: a warning that still ends the connection
+#: A ServerHello fits in one record; a server still talking after this many records
+#: (warning alerts, empty handshake records) or this many handshake bytes is not
+#: going to send one, and the probe must not wait on it for ever.
+MAX_RECORDS = 64
+MAX_HANDSHAKE_BYTES = 64 * 1024
+#: The most a whole server flight (ServerHello to ServerHelloDone, or the TLS 1.3
+#: flight up to Finished) may take: room for a long certificate chain, and an end
+#: to a server that streams handshake bytes for ever.
+MAX_FLIGHT_BYTES = 256 * 1024
+MAX_FLIGHT_RECORDS = 512
+#: The error a reader returns when a flight exceeds those bounds: an answer (a
+#: hostile or broken server), not a network failure, and a certificate that came
+#: in such a flight is unreadable.
+FLIGHT_TOO_LARGE = "the server's flight exceeds the size this tool reads"
 
 #: How a probe opens its TCP connection: ``(address, timeout) -> socket``, the
 #: shape of ``socket.create_connection``. The default connects directly, for a
@@ -51,15 +66,22 @@ class ProbeResult:
 
 
 def _recv_exact(sock: socket.socket, count: int) -> Optional[bytes]:
-    """Read exactly ``count`` bytes, or ``None`` if the peer stops first."""
+    """Read exactly ``count`` bytes, or ``None`` if the peer stops first.
+
+    Stopping in the middle of a record, or before the server said anything at all on
+    this connection, is a network failure for the scan's journal (``netio``): it may
+    be a server that stopped answering rather than one that refused.
+    """
     chunks: List[bytes] = []
     remaining = count
     while remaining > 0:
         try:
             chunk = sock.recv(remaining)
         except socket.timeout:
-            return None
+            chunk = b""
         if not chunk:
+            if chunks or not getattr(sock, "received", 1):
+                netio.note_failure()
             return None
         chunks.append(chunk)
         remaining -= len(chunk)
@@ -69,7 +91,7 @@ def _recv_exact(sock: socket.socket, count: int) -> Optional[bytes]:
 def _read_response(sock: socket.socket) -> ProbeResult:
     """Read records until a ServerHello or alert is in hand."""
     handshake = b""
-    while True:
+    for _record in range(MAX_RECORDS):
         header = _recv_exact(sock, 5)
         if header is None:
             return ProbeResult(error="server closed the connection without responding")
@@ -97,6 +119,9 @@ def _read_response(sock: socket.socket) -> ProbeResult:
             return ProbeResult(error=f"unexpected TLS record type {content_type}")
 
         handshake += fragment
+        if len(handshake) > MAX_HANDSHAKE_BYTES:
+            netio.note_failure()  # no usable answer within the limits: not measured
+            return ProbeResult(error="the server sent no ServerHello in the first 64 KiB")
         try:
             message_type, body = read_handshake(Reader(handshake))
         except TlsError:
@@ -107,6 +132,8 @@ def _read_response(sock: socket.socket) -> ProbeResult:
             return ProbeResult(server_hello=parse_server_hello(body))
         except TlsError as exc:
             return ProbeResult(error=f"malformed ServerHello: {exc}")
+    netio.note_failure()
+    return ProbeResult(error=f"no ServerHello after {MAX_RECORDS} records")
 
 
 def send_client_hello(
@@ -122,7 +149,7 @@ def send_client_hello(
     Passing one that first drives a STARTTLS upgrade lets the same probe reach a
     server that speaks TLS only after an in-place upgrade.
     """
-    opener: Connect = connect if connect is not None else socket.create_connection
+    opener: Connect = connect if connect is not None else netio.connect
     try:
         sock = opener((host, port), timeout)
     except OSError as exc:

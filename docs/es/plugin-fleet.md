@@ -33,6 +33,7 @@ Un `FleetView`, que es una colección de servidores:
 | `len(fleet)` | Cuántos había. |
 | `fleet.with_certificates()` | Solo aquellos que presentaron un certificado hoja. |
 | `fleet.policy` | La política, por si necesitas pedir umbrales. |
+| `fleet.t(clave, **args)` | El traductor del informe, como en `ServerView`. |
 
 Cada elemento es un `ScannedServer`:
 

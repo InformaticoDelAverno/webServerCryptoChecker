@@ -33,15 +33,15 @@ fuerza de seguridad mínima que exige (cuando el documento nombra una):
 
 | Directorio | Norma | Autoridad | Edición | Mínimo |
 |---|---|---|---|---|
-| [`anssi/`](anssi/README.md) | ANSSI (règles cryptographiques) | ANSSI (France) | `pg-083-v3-00` | — (lista negra) |
-| [`bsi-tr-02102-2/`](bsi-tr-02102-2/README.md) | BSI TR-02102-2 (TLS) | BSI (Germany) | `2026-01` | 120 bits |
+| [`anssi/`](anssi/README.md) | ANSSI-PG-083 | ANSSI (France) | `pg-083-v3-00` | — (lista negra) |
+| [`bsi-tr-02102-2/`](bsi-tr-02102-2/README.md) | BSI TR-02102-2 | BSI (Germany) | `2026-01` | 120 bits |
 | [`cis-apache-2.4/`](cis-apache-2.4/README.md) | CIS Apache HTTP Server 2.4 Benchmark | Center for Internet Security | `v2-3-0` | — (lista negra) |
 | [`cis-iis-10/`](cis-iis-10/README.md) | CIS Microsoft IIS 10 Benchmark | Center for Internet Security | `v1-2-1` | — (lista negra) |
 | [`cis-nginx/`](cis-nginx/README.md) | CIS NGINX Benchmark | Center for Internet Security | `v3-0-0` | — (lista negra) |
-| [`cnsa-1.0/`](cnsa-1.0/README.md) | CNSA 1.0 (transitional suite) | NSA | `2016` | 192 bits |
+| [`cnsa-1.0/`](cnsa-1.0/README.md) | CNSA 1.0 | NSA | `2016` | 192 bits |
 | [`ens/`](ens/README.md) | ENS (Esquema Nacional de Seguridad) | CCN (Spain) | `2022-05` | 128 bits |
-| [`fips-140-3/`](fips-140-3/README.md) | FIPS 140-3 approved algorithms | NIST | `annex-a` | 112 bits |
-| [`iso-27002-8-24/`](iso-27002-8-24/README.md) | ISO/IEC 27002:2022 8.24 | ISO/IEC | `2022` | — (conformidad) |
+| [`fips-140-3/`](fips-140-3/README.md) | FIPS 140-3 | NIST | `annex-a` | 112 bits |
+| [`iso-27002-8-24/`](iso-27002-8-24/README.md) | ISO/IEC 27002 8.24 | ISO/IEC | `2022` | — (conformidad) |
 | [`mozilla-intermediate/`](mozilla-intermediate/README.md) | Mozilla TLS — Intermediate | Mozilla | `5-7` | — (lista negra) |
 | [`mozilla-modern/`](mozilla-modern/README.md) | Mozilla TLS — Modern | Mozilla | `5-7` | — (lista negra) |
 | [`nist-sp-800-131a/`](nist-sp-800-131a/README.md) | NIST SP 800-131A Rev. 2 | NIST | `rev-2-2019` | 112 bits |

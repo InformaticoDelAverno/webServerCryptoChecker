@@ -11,9 +11,13 @@
 #   docker run --rm -p 8443:8443 \
 #       -e WEB_CRYPTO_CHECKER_WEB_TOKEN=a-secret webservercryptochecker-web
 #
-# Detection plugins and your own roots enter by volumes + variables, like the CLI:
+# Your own policy, detection plugins and roots enter by volumes + variables, like
+# the CLI:
+#   -v $PWD/policy.json:/policy.json:ro -e WEB_CRYPTO_CHECKER_CONFIG=/policy.json
 #   -v $PWD/my-plugins:/plugins:ro -e WEB_CRYPTO_CHECKER_WEB_PLUGIN_DIR=/plugins
 #   -v $PWD/roots.pem:/roots.pem:ro -e WEB_CRYPTO_CHECKER_WEB_CA_BUNDLE=/roots.pem
+# The active probes (Heartbleed, ROBOT, CCS injection, renegotiation) stay off
+# unless the deployment opts in: -e WEB_CRYPTO_CHECKER_WEB_ALLOW_ACTIVE=1
 #
 # The service scans whatever the container can reach: published without a token it
 # is an SSRF machine. Use it on an internal network or behind your TLS proxy. For
@@ -39,7 +43,8 @@ USER wcc
 
 EXPOSE 8443
 # Liveness over the stdlib only -- the image ships no curl, and needs none.
+# /healthz answers "ok" without the token and without touching the disk.
 HEALTHCHECK --interval=30s --timeout=3s \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8443/')"
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8443/healthz')"
 
 CMD ["python", "-m", "web_crypto_checker.web", "--host", "0.0.0.0", "--port", "8443"]
